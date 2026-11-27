@@ -170,7 +170,11 @@ module Kodkod
       r = @renderer
       r.on("model_section") { |_n, ui, _ctx, _rt, _r| render_model(ui) }
       r.on("record_button") { |_n, ui, _ctx, rt, _r|
-        if ui.big_button(rt.string("rec_button")).clicked?
+        # egui-cr dropped Ui#big_button (leaf-contract cleanup): the
+        # block-filling button is Button + min_size inline.
+        btn = Egui::Button.new(rt.string("rec_button"))
+          .min_size(Egui::Vec2.new(ui.available_width, 40.0))
+        if ui.add(btn).clicked?
           rt.fire("toggle_record")
         end
       }

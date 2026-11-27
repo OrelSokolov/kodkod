@@ -4,7 +4,7 @@
 # a lazy FileTree explorer, and basic VIM modal editing.
 
 require "egui-cr/egui"
-require "egui-cr/egui/backend/sokol"
+require "egui-cr/egui/driver_selector"
 
 require "./rope"
 require "./syntax"
@@ -94,12 +94,12 @@ def pick_monospace : Nil
     "#{EGUI_FONTS}/Hack-Regular.ttf", # upstream's terminal face
   ] + SYSTEM_MONO
 
-  font = Egui::Backend::Sokol.fonts_from_system(candidates)
+  font = Egui::Driver::Sokol.fonts_from_system(candidates)
   if font
-    if (faces = font.as?(Egui::Backend::CrystalFonts))
+    if (faces = font.as?(Egui::Driver::CrystalFonts))
       STDERR.puts "kodkod: mono font faces: #{faces.face_paths.join(" -> ")}"
     end
-    Egui::Backend::Sokol.register_font("monospace", font)
+    Egui::Driver::Sokol.register_font("monospace", font)
   end
 end
 
@@ -109,7 +109,7 @@ app = KodkodApp.new(files, dir, theme)
 if (route = cli[:route])
   app.ctx.router.navigate(route)
 end
-Egui::Backend::Sokol.run(app,
+Egui::Driver::Sokol.run(app,
   title: "kodkod", width: 1200, height: 800,
   # The taskbar/window icon (Win32; see app_icon.cr for the tints).
   icon: Kodkod.icon_rgba(light: false),

@@ -18,7 +18,7 @@ dependencies:
     version: 0.1.2
   fswatch:
     github: OrelSokolov/fswatch.cr
-    commit: b77d1386aef561e5604ee7869920684464e21b57
+    commit: d16e48c5dd56abe5b002645a232aac11f152439e
 
 license: MIT
 

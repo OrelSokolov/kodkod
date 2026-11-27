@@ -34,7 +34,7 @@ module Kodkod
       class Error < Exception
       end
 
-      SONAMES = {"libsqlite3.so", "libsqlite3.so.0", "sqlite3.dll", "sqlite3"}
+      SONAMES = {"libsqlite3.so", "libsqlite3.so.0", "libsqlite3.dylib", "sqlite3.dll", "sqlite3"}
 
       # Loaded once, kept for the process lifetime (dlclose never runs).
       @@handle : Void*? = Dl.open(SONAMES.to_a)
