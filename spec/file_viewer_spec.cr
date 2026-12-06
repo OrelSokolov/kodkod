@@ -88,19 +88,23 @@ describe Kodkod::FileViewer do
     File.write(bin, Bytes.new(64) { |i| (i * 37 % 251).to_u8 })
     empty = File.tempname("kodkod", ".txt")
     File.write(empty, "")
+    exml = File.tempname("kodkod", ".exml")
+    File.write(exml, "<exml><label/></exml>")
     begin
-      app = ViewerTestApp.new([bin, empty, "spec/file_viewer_spec.cr"])
+      app = ViewerTestApp.new([bin, empty, exml, "spec/file_viewer_spec.cr"])
       app.update(app_ctx)
       docs = app.docs
-      docs.size.should eq(3)
+      docs.size.should eq(4)
       docs[0].viewer?.should_not be_nil # binary → viewer tab…
       docs[0].viewer?.not_nil!.error.not_nil!
              .should contain("Cannot view this file")
       docs[1].buffer?.should_not be_nil # empty file → editor
-      docs[2].buffer?.should_not be_nil # text → editor
+      docs[2].buffer?.should_not be_nil # exml (unknown ext, text) → editor
+      docs[3].buffer?.should_not be_nil # text → editor
     ensure
       File.delete(bin)
       File.delete(empty)
+      File.delete(exml)
     end
   end
 

@@ -33,6 +33,8 @@ describe "language detection" do
     app.lang_for("page.phtml").should eq("php-template")
     app.lang_for("build.mk").should eq("makefile")
     app.lang_for("api/users/index.json.jbuilder").should eq("ruby")
+    app.lang_for("page.exml").should eq("xml")
+    app.lang_for("theme.ecss").should eq("css")
   end
 
   it "falls back to the basename for extensionless files" do

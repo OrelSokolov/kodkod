@@ -6,7 +6,6 @@
 # over it, and a status bar (mode, Ln/Col, language, dirty state).
 
 require "json"
-require "mime"
 require "fswatch"
 require "./editor_buffer"
 require "./code_editor"
@@ -26,6 +25,7 @@ require "./symbol_extractor"
 require "./index_queue"
 require "./def_popup"
 require "./symbol_browser"
+require "./quick_open"
 require "./voice/service"
 require "./voice/page"
 require "./voice/strip_component"
@@ -82,6 +82,7 @@ class KodkodApp < Egui::App
     ".hh" => "cpp", ".cxx" => "cpp", ".hxx" => "cpp",
     ".cs" => "csharp",
     ".css" => "css", ".scss" => "scss", ".less" => "less",
+    ".ecss" => "css",
     ".diff" => "diff", ".patch" => "diff",
     ".go" => "go", ".graphql" => "graphql", ".gql" => "graphql",
     ".ini" => "ini", ".toml" => "ini",
@@ -95,6 +96,7 @@ class KodkodApp < Egui::App
     ".ts" => "typescript", ".mts" => "typescript",
     ".wat" => "wasm",
     ".xml" => "xml", ".html" => "xml", ".htm" => "xml", ".svg" => "xml",
+    ".exml" => "xml",
     ".xhtml" => "xml", ".xsl" => "xml", ".xsd" => "xml",
     ".rss" => "xml", ".atom" => "xml",
     ".json" => "json",
@@ -119,19 +121,6 @@ class KodkodApp < Egui::App
     "containerfile" => "dockerfile",
     ".gitignore"  => "gitignore",
   }
-
-  TEXT_MIME_EXTRAS = {"application/json", "application/xml",
-                      "application/yaml", "application/x-yaml",
-                      "application/toml", "application/javascript",
-                      # `file` reports an EMPTY file as inode/x-empty —
-                      # it is still a perfectly editable text file.
-                      "inode/x-empty"}
-
-  # Plain-text extensions that need no mime sniffing at all (the
-  # syntax-registered code extensions are covered by lang_for).
-  PLAIN_TEXT_EXT = {".txt", ".text", ".log", ".csv", ".tsv", ".cfg",
-                    ".conf", ".ini", ".env", ".lock", ".editorconfig",
-                    ".gitattributes"}
 
   # One open document: a rope buffer (text tab) or a FileViewer
   # (image tab), plus the text tab's STABLE widget focus id (an index
@@ -1271,7 +1260,7 @@ class KodkodApp < Egui::App
     # is not text — as a tab explaining the file cannot be shown
     # (silent skips lose the user's click).
     if Kodkod::FileViewer.supported?(expanded) ||
-       !self.class.text_mime?(expanded)
+       self.class.binary?(expanded)
       @docs << Doc.new(Kodkod::FileViewer.new(expanded))
       self.selected = @docs.size - 1
       kind = Kodkod::FileViewer.supported?(expanded) ? t("kind.image") : t("kind.no_preview")
@@ -1888,25 +1877,20 @@ class KodkodApp < Egui::App
     @status = t("status.no_match", q: @search)
   end
 
-  # --- mime sniffing (see notepad) --------------------------------------
+  # Plain text by content — no `file` fork (each fork+exec is a
+  # UI-fiber stall in the event loop, deadly for unknown extensions
+  # and binaries). Git's heuristic: a NUL byte in the first SNIFF_BYTES
+  # marks a binary file; everything else — including an EMPTY file —
+  # is editable text.
+  SNIFF_BYTES = 8192
 
-  def self.mime_type(path : String) : String
-    outp = IO::Memory.new
-    Process.run("file", ["-b", "--mime-type", path],
-      output: outp, error: :close)
-    mime = outp.to_s.strip
-    mime.empty? ? (MIME.from_filename?(path) || "") : mime
+  def self.binary?(path : String) : Bool
+    File.open(path) do |io|
+      buf = Bytes.new(SNIFF_BYTES)
+      read = io.read(buf)
+      buf[0, read].includes?(0_u8)
+    end
   rescue File::Error | IO::Error
-    MIME.from_filename?(path) || ""
-  end
-
-  # Known text by extension — no `file` fork (each fork+exec is a
-  # UI-fiber stall on the order of milliseconds per opened file).
-  # Unknown extensions still fall through to the real sniff.
-  def self.text_mime?(path : String) : Bool
-    return true if lang_for(path)
-    return true if PLAIN_TEXT_EXT.includes?(File.extname(path).downcase)
-    mime = mime_type(path)
-    mime.starts_with?("text/") || TEXT_MIME_EXTRAS.includes?(mime)
+    false
   end
 end
