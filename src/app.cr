@@ -7,6 +7,7 @@
 
 require "json"
 require "fswatch"
+require "marcel_cr"
 require "./editor_buffer"
 require "./code_editor"
 require "./file_tree"
@@ -1877,14 +1878,25 @@ class KodkodApp < Egui::App
     @status = t("status.no_match", q: @search)
   end
 
-  # Plain text by content — no `file` fork (each fork+exec is a
-  # UI-fiber stall in the event loop, deadly for unknown extensions
-  # and binaries). Git's heuristic: a NUL byte in the first SNIFF_BYTES
-  # marks a binary file; everything else — including an EMPTY file —
-  # is editable text.
+  # Not plain text by content — a FileViewer tab. No `file` fork (each
+  # fork+exec is a UI-fiber stall in the event loop, deadly for unknown
+  # extensions and binaries). Two cheap signals, no whole-file reads:
+  # git's heuristic (a NUL byte in the first SNIFF_BYTES marks a binary)
+  # and marcel's magic tables — structured formats whose bitstreams can
+  # lack NUL bytes for kilobytes (a raw MP3 frame stream is the
+  # canonical case) are caught by type instead. Everything else —
+  # including an EMPTY file — is editable text (marcel is NOT a text
+  # detector: plain text with no recognized magic or extension comes
+  # back as application/octet-stream, so octet-stream must stay on the
+  # content check, not on marcel's answer).
   SNIFF_BYTES = 8192
 
   def self.binary?(path : String) : Bool
+    mime = Marcel::MimeType.for(Path[path], name: File.basename(path))
+    if mime != Marcel::MimeType::BINARY &&
+       !(m = Marcel::Magic.by_type(mime)).nil? && !m.text?
+      return true
+    end
     File.open(path) do |io|
       buf = Bytes.new(SNIFF_BYTES)
       read = io.read(buf)

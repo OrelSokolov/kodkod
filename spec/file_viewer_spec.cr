@@ -90,21 +90,33 @@ describe Kodkod::FileViewer do
     File.write(empty, "")
     exml = File.tempname("kodkod", ".exml")
     File.write(exml, "<exml><label/></exml>")
+    # A raw MPEG frame stream: no ID3 tag, no NUL byte in the first
+    # 8 KiB — git's sniff calls it text, marcel's magic calls it
+    # audio/mpeg. It must land in the viewer tab, never in the editor
+    # (a multi-MB "line" freezes the per-frame paint).
+    mp3 = File.tempname("kodkod", ".mp3")
+    File.write(mp3, Bytes.new(600_000) { |i|
+      i == 0 ? 0xFFu8 : i == 1 ? 0xFBu8 : (65 + (i * 37) % 26).to_u8
+    })
     begin
-      app = ViewerTestApp.new([bin, empty, exml, "spec/file_viewer_spec.cr"])
+      app = ViewerTestApp.new([bin, empty, exml, mp3, "spec/file_viewer_spec.cr"])
       app.update(app_ctx)
       docs = app.docs
-      docs.size.should eq(4)
+      docs.size.should eq(5)
       docs[0].viewer?.should_not be_nil # binary → viewer tab…
       docs[0].viewer?.not_nil!.error.not_nil!
              .should contain("Cannot view this file")
       docs[1].buffer?.should_not be_nil # empty file → editor
       docs[2].buffer?.should_not be_nil # exml (unknown ext, text) → editor
-      docs[3].buffer?.should_not be_nil # text → editor
+      docs[3].viewer?.should_not be_nil # mp3 (magic: audio/mpeg) → viewer
+      docs[3].viewer?.not_nil!.error.not_nil!
+             .should contain("Cannot view this file")
+      docs[4].buffer?.should_not be_nil # text → editor
     ensure
       File.delete(bin)
       File.delete(empty)
       File.delete(exml)
+      File.delete(mp3)
     end
   end
 

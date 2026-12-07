@@ -28,6 +28,10 @@ shards:
     git: https://github.com/orelsokolov/lottie.cr.git
     version: 1.0.0
 
+  marcel_cr:
+    git: https://github.com/orelsokolov/marcel.cr.git
+    version: 2.1.0
+
   minaudio:
     git: https://github.com/orelsokolov/minaudio.cr.git
     version: 0.3.0
