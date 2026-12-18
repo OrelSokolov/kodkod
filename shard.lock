@@ -14,7 +14,7 @@ shards:
 
   fswatch:
     git: https://github.com/orelsokolov/fswatch.cr.git
-    version: 0.1.0+git.commit.d16e48c5dd56abe5b002645a232aac11f152439e
+    version: 0.1.0+git.commit.2c08afae36cff7199f69698cc7e9aa4cf27b2ea0
 
   functional:
     git: https://github.com/orelsokolov/functional.cr.git
