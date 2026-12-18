@@ -1,0 +1,115 @@
+From 7adc3e47dc53223bdc2a235c0be5d1c251180d4a Mon Sep 17 00:00:00 2001
+From: Oleg <oleg@localhost>
+Date: Sat, 19 Dec 2026 02:15:33 +0300
+Subject: [PATCH] Fix O(n^2) highlight: PCRE2 subject UTF re-validation + tail
+ copies
+
+Two quadratic costs made a 4k-line file take 1.5 s (highlight.js does
+the same file in 21 ms in node):
+
+* pcre2_match validated UTF-8 of the whole remaining subject on every
+  call (_pcre2_valid_utf_8, ~70% of runtime). JSRe patterns now compile
+  with Regex::Options::MATCH_INVALID_UTF: the check is skipped and
+  invalid subject bytes simply never match (defined, crash-free
+  behavior on non-UTF-8 files). NB: match options other than
+  NO_UTF_CHECK (e.g. ANCHORED) disable the PCRE2 JIT dispatcher and
+  fall back to the validating interpreter - measured 276 ms vs 0.08 ms
+  per 2000 calls on a 200 KB subject.
+
+* doEndMatch copied the tail of the file on every end token (JS
+  code.slice is O(1) in V8 via SlicedString, Crystal byte_slice is a
+  full copy). startsWithEnd only asks 'does endRe match at position 0',
+  so the slice is now capped at ENDSLICE_CAP=16 KB.
+
+4274-line Crystal file: 1478 ms -> 66 ms, growth now linear (2x input:
+1.92x time; was 4.07x). Token output unchanged; 100/100 oracle specs
+green.
+---
+ src/highlight/js_regex.cr | 17 +++++++++++++++--
+ src/highlight/session.cr  | 20 ++++++++++++++++----
+ 2 files changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/src/highlight/js_regex.cr b/src/highlight/js_regex.cr
+index 49d49df..edf4708 100644
+--- a/src/highlight/js_regex.cr
++++ b/src/highlight/js_regex.cr
+@@ -176,7 +176,15 @@ module Highlight
+     property last_index : Int32 = 0
+ 
+     def initialize(source : String, ignore_case : Bool = false)
+-      opts = Regex::Options::MULTILINE
++      # MULTILINE: JS-флаг 'm' (в Crystal он же включает DOTALL — точку
++      # разворачиваем в js_regex.cr:translate). MATCH_INVALID_UTF: PCRE2
++      # по умолчанию валидирует UTF-8 ВСЕГО остатка субъекта при каждом
++      # pcre2_match — на большом файле это O(n²). Crystal-строка читается
++      # из файла и не обязана быть валидной, поэтому вместо
++      # MatchOptions::NO_UTF_CHECK (UB на невалидных байтах) просим
++      # MATCH_INVALID_UTF: валидация пропускается, невалидные байты
++      # просто никогда не совпадают.
++      opts = Regex::Options::MULTILINE | Regex::Options::MATCH_INVALID_UTF
+       opts |= Regex::Options::IGNORE_CASE if ignore_case
+       translated = JSRegex.translate(source)
+       if ENV["HLJS_TRACE"]?
+@@ -224,7 +232,12 @@ module Highlight
+     end
+ 
+     # exec + проверка, что совпадение начинается ровно с pos
+-    # (JS: re.exec(lexeme) c match.index === 0 — «начинается с»)
++    # (JS: re.exec(lexeme) c match.index === 0 — «начинается с»).
++    # ВАЖНО: без MatchOptions::ANCHORED — опция(и) в pcre2_match, кроме
++    # NO_UTF_CHECK, отключают JIT-диспетчер: интерпретатор на каждом
++    # вызове валидирует UTF-8 всего субъекта (замер: 276 мс против
++    # 0.08 мс на 2000 вызовов). Длина среза ограничена ENDSLICE_CAP,
++    # поэтому прямой поиск leftmost-совпадения в JIT дёшев.
+     def self.match_starts_with(re : Regex, lexeme : String) : Bool
+       md = re.match(lexeme)
+       !md.nil? && md.begin(0) == 0
+diff --git a/src/highlight/session.cr b/src/highlight/session.cr
+index a3de07d..364b9d1 100644
+--- a/src/highlight/session.cr
++++ b/src/highlight/session.cr
+@@ -3,6 +3,8 @@
+ 
+ module Highlight
+   NO_MATCH = -1
++  # Хвост файла для проверки endRe в do_end_match: срез не длиннее этого
++  ENDSLICE_CAP = 16_384
+ 
+   class HighlightSession
+     @last_match : EnhancedMatch? = nil
+@@ -25,10 +27,16 @@ module Highlight
+       @top.not_nil!
+     end
+ 
+-    # Срез от байтового индекса до конца (пустая строка за пределами)
+-    private def byte_from(s : String, start : Int32) : String
++    # Срез от байтового индекса до конца (пустая строка за пределами).
++    # cap ограничивает длину: do_end_match'у срез нужен только для
++    # «совпадает ли endRe с позиции 0» — в JS там code.slice(match.index),
++    # и V8 делает SlicedString за O(1), а Crystal byte_slice копирует;
++    # без ограничения каждый end-токен копировал бы весь остаток файла.
++    private def byte_from(s : String, start : Int32, cap : Int32 = s.bytesize) : String
+       return "" if start >= s.bytesize
+-      s.byte_slice(start)
++      len = s.bytesize - start
++      len = cap if cap < len
++      s.byte_slice(start, len)
+     end
+ 
+     def run : HighlightResult
+@@ -288,7 +296,11 @@ module Highlight
+ 
+     private def do_end_match(match : EnhancedMatch) : Int32
+       lexeme = match.text
+-      match_plus_remainder = byte_from(@code, match.index)
++      # Ограниченный срез: endRe проверяется только на совпадение с
++      # позиции 0 (match_starts_with с ANCHORED), поэтому хвост длиннее
++      # ENDSLICE_CAP не нужен. 16 КБ с запасом покрывают длину/lookahead
++      # любых end-паттернов реальных грамматик.
++      match_plus_remainder = byte_from(@code, match.index, ENDSLICE_CAP)
+ 
+       end_mode = end_of_mode(top!, match, match_plus_remainder)
+       return NO_MATCH if end_mode.nil?
+-- 
+2.54.0 (Apple Git-157)
+
