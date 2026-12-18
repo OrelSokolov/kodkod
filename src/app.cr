@@ -194,6 +194,9 @@ class KodkodApp < Egui::App
   @pending_close : Doc? = nil
   @quitting = false
   @show_fps = false
+  # The fd-exhaustion (maxfiles) page: routed once per watch failure —
+  # see the "root/maxfiles" route and watch_fd_exhausted? below.
+  @fd_alert_shown = false
   # The About modal: `@about_open` gates the routed modal page (see
   # Kodkod::About); @about keeps the parsed icon across openings.
   @about_open = false
@@ -884,6 +887,36 @@ class KodkodApp < Egui::App
         @voice_page.render(ui, @folder)
       end
 
+      # The fd-exhaustion page: the explorer's recursive kqueue watch
+      # opens one descriptor per directory, and a tree deeper than
+      # RLIMIT_NOFILE (a huge system folder such as /usr/lib/usd)
+      # bails out mid-arming. A markdown page — what happened, the
+      # raise-the-limit command (launchctl on macOS), and a restart
+      # button: a fresh image re-reads the lifted limit and re-arms
+      # under it. Routed once per failure from #update.
+      r.page "root/maxfiles", title: t("maxfiles.title") do |ui|
+        ui.heading(t("maxfiles.title"))
+        command = {% if flag?(:darwin) %}
+                    "launchctl limit maxfiles 4096 8192"
+                  {% else %}
+                    "ulimit -n 4096"
+                  {% end %}
+        ui.markdown(t("maxfiles.body", folder: @folder || "-",
+          command: "```\n#{command}\n```"))
+        if (detail = Kodkod::FileTree.watch_failure)
+          dim = Egui::RichText.new(detail).color(visuals_dim(ui))
+          ui.rich(dim)
+        end
+        if @docs.any?(&.dirty?)
+          ui.separator
+          ui.label(t("maxfiles.dirty"))
+        end
+        ui.separator
+        if ui.button(t("maxfiles.restart")).clicked?
+          restart_app
+        end
+      end
+
       if @pending_close
         pending_doc = @pending_close.not_nil!
         r.modal "root/confirm-close",
@@ -938,6 +971,17 @@ class KodkodApp < Egui::App
           @about.show(ui)
         end
       end
+    end
+
+    # Route the fd-exhaustion page once: the watch's recursive arming
+    # ran out of descriptors (checked AFTER the routes block — the
+    # failure is recorded during this frame's FileTree rendering; the
+    # indexer's own folder watch can hit the same wall).
+    if !@fd_alert_shown &&
+       (Kodkod::FileTree.watch_fd_exhausted? ||
+        !!@folder_watch.try(&.fd_exhausted?))
+      @fd_alert_shown = true
+      ctx.router.navigate("root/maxfiles")
     end
 
     # Files dropped onto the window open as tabs.
@@ -1607,6 +1651,34 @@ class KodkodApp < Egui::App
       @pending_close = dirty.first
       ctx.router.navigate("root/confirm-close")
     end
+  end
+
+  # --- restart (the fd-exhaustion page's button) ----------------------
+
+  # exec(2) the binary back over itself with the same workspace
+  # (--dir): the fresh image re-reads the raised maxfiles limit and
+  # the watch re-arms under it. The kqueue arming fds are O_CLOEXEC
+  # (see the backend), so the exhausted fd set never leaks into the
+  # new image. Unsaved buffers are lost — the maxfiles page warns
+  # before the button. execvp with an absolute path skips the PATH
+  # search, i.e. plain execv semantics.
+  private def restart_app : Nil
+    exe = Process.executable_path
+    unless exe
+      @status = t("maxfiles.no_exe")
+      return
+    end
+    argv = [exe]
+    if (folder = @folder)
+      argv.concat(["--dir", folder])
+    end
+    # A NUL-terminated argv for execv: the strings sit on the GC heap
+    # (never moved) and a successful exec never returns, so the
+    # pointers only need to live across this one call.
+    ptrs = argv.map(&.to_unsafe)
+    ptrs << Pointer(UInt8).null
+    LibC.execvp(exe, ptrs)
+    @status = t("maxfiles.exec_failed", errno: Errno.value.message)
   end
 
   private def next_tab : Nil

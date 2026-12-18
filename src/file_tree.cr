@@ -167,6 +167,20 @@ module Kodkod
       }
     end
 
+    # The kqueue arming (one open descriptor per watched directory)
+    # can hit the process's RLIMIT_NOFILE on a tree deeper than the
+    # limit — a huge system folder such as /usr/lib/usd. The backend
+    # records the failure instead of raising (fswatch's
+    # Watch#failure); the app reads it here to route the
+    # "too many open files" page.
+    def self.watch_failure : String?
+      @@fs_watch.try(&.failure)
+    end
+
+    def self.watch_fd_exhausted? : Bool
+      @@fs_watch.try(&.fd_exhausted?) || false
+    end
+
     private def self.on_fs_event(event : FSWatch::Event) : Nil
       if event.overflow?
         @@listings.clear # events were dropped — reload the world

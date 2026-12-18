@@ -157,6 +157,13 @@ module Kodkod
         "reload.ask"           => "Reload it from disk?",
         "reload.reload"        => "Reload",
         "reload.keep"          => "Keep the editor's version",
+        # fd-exhaustion (maxfiles) page
+        "maxfiles.title"       => "Too many open files",
+        "maxfiles.body"        => "Watching **%{folder}** exhausted the process's open-file limit: the file watcher keeps one open descriptor per directory, and this tree is deeper than the limit allows.\n\nRaise the limit (in Terminal, then start kodkod again):\n\n%{command}\n\nA new limit only applies to processes started after it — press **Restart** once the command has run.",
+        "maxfiles.dirty"       => "Heads-up: unsaved buffers are lost on restart — save them (Ctrl+S) first.",
+        "maxfiles.restart"     => "Restart kodkod",
+        "maxfiles.no_exe"      => "Cannot restart: the executable path is unknown.",
+        "maxfiles.exec_failed" => "Restart failed (exec: %{errno}).",
         "status.reloaded"      => "Reloaded: %{path}",
         # project indexing / go-to-definition
         "status.index_started" => "Indexing %{folder}…",
@@ -338,6 +345,13 @@ module Kodkod
         "reload.ask"           => "Перезагрузить его с диска?",
         "reload.reload"        => "Перезагрузить",
         "reload.keep"          => "Оставить как в редакторе",
+        # fd-exhaustion (maxfiles) page
+        "maxfiles.title"       => "Слишком много открытых файлов",
+        "maxfiles.body"        => "Слежение за **%{folder}** исчерпало лимит открытых файлов процесса: наблюдатель держит по одному открытому дескриптору на каждый каталог, и дерево оказалось глубже лимита.\n\nПоднимите лимит (в Терминале, затем запустите kodkod снова):\n\n%{command}\n\nНовый лимит действует только для процессов, запущенных после команды — нажмите **Перезапустить**, когда она выполнена.",
+        "maxfiles.dirty"       => "Внимание: несохранённые буферы пропадут при перезапуске — сначала сохраните их (Ctrl+S).",
+        "maxfiles.restart"     => "Перезапустить kodkod",
+        "maxfiles.no_exe"      => "Не могу перезапустить: путь к исполняемому файлу неизвестен.",
+        "maxfiles.exec_failed" => "Перезапуск не удался (exec: %{errno}).",
         "status.reloaded"      => "Перезагружено: %{path}",
         # project indexing / go-to-definition
         "status.index_started" => "Индексация %{folder}…",
