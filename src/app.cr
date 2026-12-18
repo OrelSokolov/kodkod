@@ -1672,13 +1672,22 @@ class KodkodApp < Egui::App
     if (folder = @folder)
       argv.concat(["--dir", folder])
     end
-    # A NUL-terminated argv for execv: the strings sit on the GC heap
-    # (never moved) and a successful exec never returns, so the
-    # pointers only need to live across this one call.
-    ptrs = argv.map(&.to_unsafe)
-    ptrs << Pointer(UInt8).null
-    LibC.execvp(exe, ptrs)
-    @status = t("maxfiles.exec_failed", errno: Errno.value.message)
+    {% if flag?(:windows) %}
+      # Windows has no exec(2) — and the fd-exhaustion wall itself is
+      # a kqueue-arming story, so this button cannot fire there; the
+      # branch only keeps the image building. Spawn a fresh instance
+      # over the same workspace and exit the old image.
+      Process.new(exe, argv)
+      Egui::SystemPorts::Quit.quit!
+    {% else %}
+      # A NUL-terminated argv for execv: the strings sit on the GC heap
+      # (never moved) and a successful exec never returns, so the
+      # pointers only need to live across this one call.
+      ptrs = argv.map(&.to_unsafe)
+      ptrs << Pointer(UInt8).null
+      LibC.execvp(exe, ptrs)
+      @status = t("maxfiles.exec_failed", errno: Errno.value.message)
+    {% end %}
   end
 
   private def next_tab : Nil
