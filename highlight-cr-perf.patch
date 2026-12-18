@@ -1,8 +1,8 @@
 From 7adc3e47dc53223bdc2a235c0be5d1c251180d4a Mon Sep 17 00:00:00 2001
 From: Oleg <oleg@localhost>
 Date: Sat, 19 Dec 2026 02:15:33 +0300
-Subject: [PATCH] Fix O(n^2) highlight: PCRE2 subject UTF re-validation + tail
- copies
+Subject: [PATCH 1/2] Fix O(n^2) highlight: PCRE2 subject UTF re-validation +
+ tail copies
 
 Two quadratic costs made a 4k-line file take 1.5 s (highlight.js does
 the same file in 21 ms in node):
@@ -110,6 +110,47 @@ index a3de07d..364b9d1 100644
  
        end_mode = end_of_mode(top!, match, match_plus_remainder)
        return NO_MATCH if end_mode.nil?
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 2bdbc8537ca96a996823a59532bb9947d26449f7 Mon Sep 17 00:00:00 2001
+From: Oleg <oleg@localhost>
+Date: Sat, 19 Dec 2026 02:20:32 +0300
+Subject: [PATCH 2/2] Shrink endRe remainder slice cap 16 KB -> 1 KB
+
+Profiling showed starts_with_end at 55% of runtime: when the end
+pattern does not match at position 0, the leftmost JIT search scans
+the whole remainder slice, and doEndMatch also memcpy's it - both
+per end token. Real endRe patterns match at position 0 within a few
+bytes, so 1 KB is a generous cap.
+
+4274-line Crystal file: 66 ms -> 17.9 ms (highlight.js does 21.5 ms
+in node on the same machine - the port is now faster than the
+original). Token output unchanged, 100/100 oracle specs green.
+---
+ src/highlight/session.cr | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/highlight/session.cr b/src/highlight/session.cr
+index 364b9d1..58c5fa7 100644
+--- a/src/highlight/session.cr
++++ b/src/highlight/session.cr
+@@ -3,8 +3,12 @@
+ 
+ module Highlight
+   NO_MATCH = -1
+-  # Хвост файла для проверки endRe в do_end_match: срез не длиннее этого
+-  ENDSLICE_CAP = 16_384
++  # Хвост файла для проверки endRe в do_end_match: срез не длиннее этого.
++  # endRe-паттерны реальных грамматик совпадают с позиции 0 на короткой
++  # длине (кавычки/скобки/ключевые слова, lookahead в несколько байт);
++  # 1 КБ — с большим запасом. Больше нельзя: при несовпадении в 0 JIT
++  # сканирует весь срез целиком, и срез каждый раз копируется.
++  ENDSLICE_CAP = 1_024
+ 
+   class HighlightSession
+     @last_match : EnhancedMatch? = nil
 -- 
 2.54.0 (Apple Git-157)
 
