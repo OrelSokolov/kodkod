@@ -1510,6 +1510,17 @@ class KodkodApp < Egui::App
     end
   end
 
+  # The path as the project sees it: relative to the open folder when
+  # inside it (quick open's rows use the same convention), the plain
+  # path otherwise (no folder open / file outside it).
+  private def relative_to_folder(path : String) : String
+    if (folder = @folder) && path.starts_with?("#{folder}/")
+      path[(folder.size + 1)..]
+    else
+      path
+    end
+  end
+
   # The right-click editor menu: clipboard rows + Select All through
   # the class-level API, so they apply in EVERY VIM mode — in
   # normal/visual the widget keyboard is off and the menu (with the
@@ -1530,6 +1541,17 @@ class KodkodApp < Egui::App
       m.menu_item(t("edit.copy"), icon: :copy, hotkey: "Ctrl+C") do
         Egui::SystemPorts::Clipboard.text =
           Kodkod::CodeEditor.selection_text(ctx, buffer, fid)
+      end
+      # Copy With Filename: "path/relative/to/project:\n<selection>" —
+      # the header an AI agent needs to know where the pasted snippet
+      # came from. Untitled buffers (no path) get no row.
+      if (path = buffer.path)
+        m.menu_item(t("edit.copy_with_filename")) do
+          name = relative_to_folder(path)
+          Egui::SystemPorts::Clipboard.text =
+            "#{name}:\n#{Kodkod::CodeEditor.selection_text(ctx, buffer, fid)}"
+          @status = t("status.copied_path", path: name)
+        end
       end
     end
     menu.enabled(!Egui::SystemPorts::Clipboard.text.to_s.empty?) do |m|

@@ -82,6 +82,7 @@ module Kodkod
         # editor context menu
         "edit.cut"             => "Cut",
         "edit.copy"            => "Copy",
+        "edit.copy_with_filename" => "Copy With Filename",
         "edit.paste"           => "Paste",
         "edit.select_all"      => "Select All",
         # settings page
@@ -270,6 +271,7 @@ module Kodkod
         # editor context menu
         "edit.cut"             => "Вырезать",
         "edit.copy"            => "Копировать",
+        "edit.copy_with_filename" => "Копировать с именем файла",
         "edit.paste"           => "Вставить",
         "edit.select_all"      => "Выделить всё",
         # settings page
