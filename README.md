@@ -178,8 +178,10 @@ compile-time input for the model attribute codegen.
   comes back.
 - **Widgets**: comments float over the code at the right edge and ride
   the scroll; the region is highlighted with a translucent band. The
-  widget is a rounded semi-transparent black rectangle; it collapses
-  by sliding right (click the « handle), expands on click. Double-click
+  widget is a rounded semi-transparent black rectangle; expanded, it
+  is tall enough to cover all of its region's lines (a longer remark
+  grows past the region), collapsed it shrinks to one line; it
+  collapses by sliding right (click the « handle), expands on click. Double-click
   the body to edit (textarea), ✓ at the bottom confirms, 🗑 / ✕ deletes
   through a confirmation modal. One comment per region — overlapping
   regions are rejected.

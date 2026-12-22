@@ -7,7 +7,9 @@
 # присваивает в #comments каждый кадр; события уходят в app через
 # колбэки (on_save_draft/on_update/on_delete/on_copy).
 #
-# Виджет — скруглённый полупрозрачный чёрный прямоугольник. Скрытие —
+# Виджет — скруглённый полупрозрачный чёрный прямоугольник; в развёрнутом
+# виде по высоте он накрывает ВСЕ строки своего региона (длинное тело
+# замечания растёт поверх), в свёрнутом — сжат до одной строки. Скрытие —
 # «отъезд» вправо (анимация @anim: 0 = развёрнут, 1 = свёрнут),
 # разворачивание — клик по ручке-«‹», оставшейся у правого края.
 # Редактирование — двойной клик по телу (textarea), подтверждение —
@@ -145,9 +147,16 @@ module Kodkod
           anim = step_anim(item.id, target, input.dt)
           animating = true if (anim - target).abs > 0.01
 
+          # Развёрнутый виджет накрывает свою область ЦЕЛИКОМ: высота —
+          # не меньше высоты полосы региона (в row-ах, как paint_regions,
+          # — фолды учитываются); длинное тело растёт ПОВЕРХ региона.
           # Сворачивание сжимает и высоту — до ОДНОЙ строки кода:
           # свёрнутая ручка не занимает вертикально больше линии.
-          h_full = widget_height(ui, item)
+          a0c = item.a0.clamp(0, {g.rope.line_count - 1, 0}.max)
+          a1c = item.a1.clamp(a0c, {g.rope.line_count - 1, 0}.max)
+          rows = g.disp.row_of_line(a1c) + 1 - g.disp.row_of_line(a0c)
+          region_h = rows.to_f64 * g.line_h
+          h_full = {widget_height(ui, item), region_h}.max
           h = h_full + (g.line_h - h_full) * anim
           y = {anchor_y, prev_bottom + 4.0}.max.clamp(g.rect.top, g.rect.max.y - h)
           slide = anim * (WIDTH - COLLAPSED_W)

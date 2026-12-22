@@ -26,10 +26,10 @@ dependencies:
     commit: 2c08afae36cff7199f69698cc7e9aa4cf27b2ea0
   marcel_cr:
     github: OrelSokolov/marcel.cr
-  # Review comments: ActiveRecord-модели поверх SQLite (path-зависимость
-  # на локальный чекаут — ~/active_record.cr, как egui-cr в dev-режиме).
+  # Review comments: ActiveRecord-модели поверх SQLite.
   active_record_cr:
-    path: ../active_record.cr
+    github: OrelSokolov/active_record.cr
+    version: 0.1.27
 
 license: MIT
 

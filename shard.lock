@@ -5,7 +5,7 @@ shards:
     version: 0.1.25
 
   active_record_cr:
-    path: ../active_record.cr
+    git: https://github.com/orelsokolov/active_record.cr.git
     version: 0.1.27
 
   active_support_cr:

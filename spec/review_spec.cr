@@ -446,6 +446,34 @@ describe Kodkod::Review::Overlay do
     end
   end
 
+  it "stretches the widget to cover the region's lines" do
+    dir = review_db_tmpdir
+    begin
+      svc = Kodkod::Review::Service.new
+      path = File.join(dir, "a.cr")
+      rope = Kodkod::Rope.new("one\ntwo\nthree\nfour\nfive\n")
+      # Два комментария с одинаково коротким телом: высота виджета
+      # должна расти с числом строк региона (3 строки > 1 строки).
+      svc.add(path, Kodkod::Review::Fnv.hex(rope.to_s),
+        0, 0, "one", "коротко").not_nil!
+      svc.add(path, Kodkod::Review::Fnv.hex(rope.to_s),
+        2, 4, "three\nfour\nfive", "коротко").not_nil!
+      overlay = Kodkod::Review::Overlay.new(Kodkod::I18n.new)
+      overlay.comments = svc.comments_for(path)
+
+      buffer = Kodkod::EditorBuffer.new(rope.to_s, path: path, lang: nil)
+      ctx = Egui::Context.new
+      3.times { |i| review_frame(ctx, buffer, overlay, time: 0.016 * (i + 1)) }
+      rects = ctx.painter.commands.select(Egui::RectCmd).map(&.rect)
+        .select { |r| r.width == Kodkod::Review::Overlay::WIDTH }
+      rects.size.should eq(2)
+      small, big = rects.sort_by(&.min.y)
+      big.height.should be > small.height
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
   it "starts a draft in edit mode and reports its region" do
     overlay = Kodkod::Review::Overlay.new(Kodkod::I18n.new)
     overlay.editing?.should be_false
