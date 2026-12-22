@@ -8,10 +8,12 @@
 # means "back to normal", never "drop focus".
 #
 # Scope: the basic vim toolkit — modes (normal/insert/visual v/V/
-# command), counts (3j, 2dd), motions (h j k l w b e 0 ^ $ gg G
-# f/F/t/T, Ctrl-d/u), operators (x r dd dw d$ D cc cw yy p P u), visual
-# selection (v charwise, V linewise; motions extend it, d/y/c operate,
-# o swaps the ends), and the `:` command line, executed by
+# command), counts (3j, 2dd), motions (h j k l w b e W/B/E 0 ^ $ gg
+# G f/F/t/T, Ctrl-d/u, screen jumps H M L), operators (x r dd dw
+# d$ D cc cw yy p P u U, X backspace-delete, C/S/Y change/yank
+# shortcuts, J join), visual selection (v charwise, V linewise;
+# motions extend it, d/y/c operate, o swaps the ends), and the `:`
+# command line, executed by
 # VimCommand::Runner (:w :q :wq :tabnew :{n} …). One unnamed register
 # (the system clipboard). '/' search (literal pattern, wrap-around,
 # n/N repeat, '?' backwards) shares the ':' line machinery. Text
@@ -230,13 +232,20 @@ module Kodkod
           @pending = ""
         when 'v' then enter_visual(ctx, buffer, focus_id, linewise: false)
         when 'V' then enter_visual(ctx, buffer, focus_id, linewise: true)
-        when 'h', 'j', 'k', 'l', 'w', 'b', 'e', '0', '^', '$', 'G', ' '
-          motion = ch == ' ' ? 'l' : ch
+        when 'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E', '0', '^', '$', 'G', ' '
+          motion = case ch
+                   when ' ' then 'l'
+                   when 'W' then 'w'
+                   when 'B' then 'b'
+                   when 'E' then 'e'
+                   else          ch
+                   end
+          big = "WBE".includes?(ch) # WORD motions (blank-delimited)
           if op
             apply_operator_motion(ctx, buffer, focus_id,
-              op.not_nil![0], motion, count)
+              op.not_nil![0], motion, count, big: big)
           else
-            apply_motion(ctx, buffer, focus_id, motion, count)
+            apply_motion(ctx, buffer, focus_id, motion, count, big: big)
           end
           @pending = ""
         when 'g'
@@ -259,14 +268,38 @@ module Kodkod
         when 'x'
           delete_chars_at_caret(ctx, buffer, focus_id, count)
           @pending = ""
+        when 'X' # x's mirror: delete LEFT of the caret
+          delete_chars_before(ctx, buffer, focus_id, count)
+          @pending = ""
         when 'D'
           delete_to_eol(ctx, buffer, focus_id)
+          @pending = ""
+        when 'C' # c$ — change to the line end (count ignored)
+          delete_to_eol(ctx, buffer, focus_id)
+          @mode = Mode::Insert
+          @pending = ""
+        when 'S' # cc — clear the line(s) and insert
+          line = CodeEditor.cursor(ctx, buffer, focus_id)[0]
+          apply_operator_lines(ctx, buffer, focus_id, 'c', line, count)
+          @pending = ""
+        when 'Y' # yy
+          line = CodeEditor.cursor(ctx, buffer, focus_id)[0]
+          apply_operator_lines(ctx, buffer, focus_id, 'y', line, count)
+          @pending = ""
+        when 'J' # join lines (one space at the join, like vim)
+          join_lines(ctx, buffer, focus_id, count)
+          @pending = ""
+        when 'H', 'M', 'L' # top / middle / bottom of the visible area
+          screen_motion_line(ctx, buffer, focus_id, ch, count)
           @pending = ""
         when 'p', 'P'
           paste(ctx, buffer, focus_id, after: ch == 'p', count: count)
           @pending = ""
         when 'u'
           CodeEditor.undo(ctx, buffer, focus_id)
+          @pending = ""
+        when 'U' # redo (Ctrl+R belongs to the app's hotkeys here)
+          CodeEditor.redo(ctx, buffer, focus_id)
           @pending = ""
         when 'f', 'F', 't', 'T', 'r'
           @pending += ch
@@ -428,8 +461,15 @@ module Kodkod
         count = @pending[/\A\d+/]?.try(&.to_i) || 1
 
         case ch
-        when 'h', 'l', 'w', 'b', 'e', '0', '^', '$', 'j', 'k'
-          apply_motion(ctx, buffer, focus_id, ch, count, extend_sel: true)
+        when 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E', '0', '^', '$', 'j', 'k'
+          apply_motion(ctx, buffer, focus_id,
+            "WBE".includes?(ch) ? ch.downcase : ch, count,
+            extend_sel: true, big: "WBE".includes?(ch))
+          publish_visual(ctx, buffer, focus_id)
+          @pending = ""
+        when 'H', 'M', 'L' # screen jumps extend the selection too
+          screen_motion_line(ctx, buffer, focus_id, ch, count,
+            extend_sel: true)
           publish_visual(ctx, buffer, focus_id)
           @pending = ""
         when 'G'
@@ -609,11 +649,11 @@ module Kodkod
     end
 
     # Move the caret; `extend_sel: true` grows the selection (visual
-    # mode).
+    # mode). `big: true` makes w/b/e WORD motions (blank-delimited).
     private def apply_motion(ctx : Egui::Context, buffer : EditorBuffer,
                              focus_id : String, ch : Char, count : Int32 = 1,
                              extend_sel : Bool = false,
-                             to_line : Int32? = nil) : Nil
+                             to_line : Int32? = nil, big : Bool = false) : Nil
       rope = buffer.rope
       off = CodeEditor.cursor_offset(ctx, focus_id)
       line, col = rope.line_col_of(off)
@@ -627,9 +667,9 @@ module Kodkod
         nl = CodeEditor.vertical_line(ctx, buffer, focus_id, line,
           ch == 'j' ? count : -count)
         rope.offset_at(nl, {desired_col(ctx, focus_id, col), rope.line_length(nl)}.min)
-      when 'w' then word_motion(rope, off, count, forward: true)
-      when 'b' then word_motion(rope, off, count, forward: false)
-      when 'e' then end_motion(rope, off, count)
+      when 'w' then word_motion(rope, off, count, forward: true, big: big)
+      when 'b' then word_motion(rope, off, count, forward: false, big: big)
+      when 'e' then end_motion(rope, off, count, big: big)
       when '0' then rope.offset_at(line, 0)
       when '^' then rope.offset_at(line, first_non_blank(rope, line))
       when '$' then rope.offset_at(line, rope.line_length(line))
@@ -661,35 +701,67 @@ module Kodkod
       apply_motion(ctx, buffer, focus_id, 'G', 1, to_line: nl)
     end
 
+    # H/M/L — the count-th visible line from the top (H), the middle
+    # row (M), or the count-th from the bottom (L). The view's top doc
+    # line is the render-maintained TOP_SALT anchor; display-row math
+    # rides vertical_line so folds are skipped. Like vim, the caret
+    # lands on the target line's first non-blank.
+    private def screen_motion_line(ctx : Egui::Context, buffer : EditorBuffer,
+                                   focus_id : String, ch : Char,
+                                   count : Int32,
+                                   extend_sel : Bool = false) : Nil
+      id = CodeEditor.widget_id(focus_id)
+      line_h = ctx.memory.data.get_f64(id.child(CodeEditor::LINE_H_SALT), 20.0)
+      view_h = ctx.memory.data.get_f64(id.child(CodeEditor::VIEW_H_SALT), 400.0)
+      rows = {(view_h / line_h).floor.to_i, 1}.max
+      top = ctx.memory.data.get_int(id.child(CodeEditor::TOP_SALT), 0)
+      line = case ch
+             when 'H' then CodeEditor.vertical_line(ctx, buffer, focus_id,
+               top, count - 1)
+             when 'M' then CodeEditor.vertical_line(ctx, buffer, focus_id,
+               top, {rows // 2, 1}.max)
+             else          CodeEditor.vertical_line(ctx, buffer, focus_id,
+               CodeEditor.vertical_line(ctx, buffer, focus_id, top, rows - 1),
+               1 - count)
+             end
+      rope = buffer.rope
+      col = first_non_blank(rope, line)
+      CodeEditor.set_cursor(ctx, buffer, focus_id, line, col,
+        extend_sel: extend_sel)
+      CodeEditor.scroll_to_line(ctx, buffer, focus_id, line)
+    end
+
     # `w`/`b`: word starts. Three char classes — whitespace (0), word
     # ([A-Za-z0-9_], 1), punctuation (2) — a motion stops at every
-    # class boundary, like vim.
-    private def char_class(rope : Rope, off : Int32) : Int32
+    # class boundary, like vim. `big: true` collapses word+ punctuation
+    # into one class: WORD motions stop at blanks only.
+    private def char_class(rope : Rope, off : Int32, big : Bool = false) : Int32
       return 0 if off < 0 || off >= rope.size
       c = rope.char_at(off)
       return 0 if c.ascii_whitespace?
+      return 1 if big
       c.ascii_letter? || c.ascii_number? || c == '_' ? 1 : 2
     end
 
     private def word_motion(rope : Rope, off : Int32, count : Int32,
-                            forward : Bool) : Int32
+                            forward : Bool, big : Bool = false) : Int32
       pos = off
       count.times do
         if forward
-          cls = char_class(rope, pos)
-          while pos < rope.size && char_class(rope, pos) == cls
+          cls = char_class(rope, pos, big)
+          while pos < rope.size && char_class(rope, pos, big) == cls
             pos += 1
           end
-          while pos < rope.size && char_class(rope, pos).zero?
+          while pos < rope.size && char_class(rope, pos, big).zero?
             pos += 1
           end
         else
           pos -= 1
-          while pos > 0 && char_class(rope, pos).zero?
+          while pos > 0 && char_class(rope, pos, big).zero?
             pos -= 1
           end
-          cls = char_class(rope, pos)
-          while pos > 0 && char_class(rope, pos - 1) == cls
+          cls = char_class(rope, pos, big)
+          while pos > 0 && char_class(rope, pos - 1, big) == cls
             pos -= 1
           end
         end
@@ -698,16 +770,17 @@ module Kodkod
     end
 
     # `e`: end of the count-th word forward (caret ON the last char).
-    private def end_motion(rope : Rope, off : Int32, count : Int32) : Int32
+    private def end_motion(rope : Rope, off : Int32, count : Int32,
+                           big : Bool = false) : Int32
       return 0 if rope.size <= 1
       pos = off
       count.times do
         pos += 1
-        while pos < rope.size - 1 && char_class(rope, pos).zero?
+        while pos < rope.size - 1 && char_class(rope, pos, big).zero?
           pos += 1
         end
-        cls = char_class(rope, pos)
-        while pos + 1 < rope.size && char_class(rope, pos + 1) == cls
+        cls = char_class(rope, pos, big)
+        while pos + 1 < rope.size && char_class(rope, pos + 1, big) == cls
           pos += 1
         end
       end
@@ -795,11 +868,12 @@ module Kodkod
 
     # Operator + motion combos: dw, d$, db, cw, yw, … The operator
     # covers [caret, motion target) (or the reverse for backwards
-    # motions).
+    # motions). `big: true` pairs the operator with a WORD motion
+    # (dW, yE, …).
     private def apply_operator_motion(ctx : Egui::Context,
                                       buffer : EditorBuffer, focus_id : String,
                                       op : Char, motion : Char,
-                                      count : Int32) : Nil
+                                      count : Int32, big : Bool = false) : Nil
       rope = buffer.rope
       cur = CodeEditor.cursor_offset(ctx, focus_id)
       line, col = rope.line_col_of(cur)
@@ -820,9 +894,9 @@ module Kodkod
 
       from = cur
       to = case motion
-      when 'w'  then word_motion(rope, cur, count, forward: true)
-      when 'b'  then word_motion(rope, cur, count, forward: false)
-      when 'e'  then {end_motion(rope, cur, count) + 1, rope.size}.min
+      when 'w'  then word_motion(rope, cur, count, forward: true, big: big)
+      when 'b'  then word_motion(rope, cur, count, forward: false, big: big)
+      when 'e'  then {end_motion(rope, cur, count, big: big) + 1, rope.size}.min
       when 'h'  then rope.offset_at(line, {col - count, 0}.max)
       when 'l'  then rope.offset_at(line, {col + count, rope.line_length(line)}.min)
       when '0'  then rope.offset_at(line, 0)
@@ -832,9 +906,9 @@ module Kodkod
       end
 
       # cw behaves like ce (vim quirk: it does not eat the trailing
-      # whitespace), dw does.
+      # whitespace), dw does. Same quirk for cW (cE) — vim's own rule.
       if op == 'c' && motion == 'w'
-        to = {end_motion(rope, cur, count) + 1, rope.size}.min
+        to = {end_motion(rope, cur, count, big: big) + 1, rope.size}.min
       end
       # d$ includes the char under the caret's line end; nothing extra
       # needed — offset_at(len) is that position.
@@ -873,15 +947,22 @@ module Kodkod
         Egui::SystemPorts::Clipboard.text = reg
         CodeEditor.set_cursor(ctx, buffer, focus_id, l0, 0)
       else
-        # Line-wise delete/change yanks with the newline; cc on an
-        # empty line just enters insert (nothing to remove).
+        # Line-wise delete/change yanks with the newline. cc plants
+        # ONE empty line where the range was (vim: typing refills
+        # it); the last line has no '\n' of its own to re-plant, so
+        # its content just dies.
         if to > from
           Egui::SystemPorts::Clipboard.text = reg
-          CodeEditor.delete_chars(ctx, buffer, focus_id, from, to - from)
+          if op == 'c'
+            CodeEditor.replace_range(ctx, buffer, focus_id, from,
+              to - from, last ? "" : "\n")
+          else
+            CodeEditor.delete_chars(ctx, buffer, focus_id, from, to - from)
+          end
         end
-        nl = {l0, rope.line_count - 1}.min
+        nl = {l0, buffer.rope.line_count - 1}.min
         CodeEditor.set_cursor(ctx, buffer, focus_id, nl,
-          first_non_blank(rope, nl))
+          first_non_blank(buffer.rope, nl))
         @mode = Mode::Insert if op == 'c'
       end
     end
@@ -944,6 +1025,45 @@ module Kodkod
       return if len <= col
       Egui::SystemPorts::Clipboard.text = rope.slice(cur, len - col)
       CodeEditor.delete_chars(ctx, buffer, focus_id, cur, len - col)
+    end
+
+    # J — join `count` lines (J joins two; 3J joins three, i.e. two
+    # joins). The newline and the next line's indent die; one space
+    # appears at the join unless the line already ends in whitespace,
+    # the next line is empty, or it starts with ')' (vim's rules).
+    # The caret lands on the join.
+    private def join_lines(ctx : Egui::Context, buffer : EditorBuffer,
+                           focus_id : String, count : Int32) : Nil
+      joins = count <= 2 ? 1 : count - 1
+      joins.times do
+        rope = buffer.rope
+        line = rope.line_of(CodeEditor.cursor_offset(ctx, focus_id))
+        break if line + 1 >= rope.line_count
+        len = rope.line_length(line)
+        eol = rope.offset_at(line, len) # where the '\n' sits
+        nxt = line + 1
+        start = rope.line_start(nxt) + first_non_blank(rope, nxt)
+        prev_ch = len > 0 ? rope.char_at(eol - 1) : ' '
+        nxt_ch = start < rope.size ? rope.char_at(start) : ' '
+        ins = !prev_ch.ascii_whitespace? &&
+              rope.line_length(nxt) > 0 && nxt_ch != ')' ? " " : ""
+        CodeEditor.replace_range(ctx, buffer, focus_id,
+          eol, start - eol, ins)
+        CodeEditor.set_cursor_offset(ctx, buffer, focus_id, eol)
+      end
+    end
+
+    # X — delete `count` chars LEFT of the caret (x's mirror: it never
+    # crosses the line start), yanked into the register.
+    private def delete_chars_before(ctx : Egui::Context, buffer : EditorBuffer,
+                                    focus_id : String, count : Int32) : Nil
+      rope = buffer.rope
+      cur = CodeEditor.cursor_offset(ctx, focus_id)
+      line, col = rope.line_col_of(cur)
+      n = {count, col}.min
+      return if n <= 0
+      Egui::SystemPorts::Clipboard.text = rope.slice(cur - n, n)
+      CodeEditor.delete_chars(ctx, buffer, focus_id, cur - n, n)
     end
 
     private def paste(ctx : Egui::Context, buffer : EditorBuffer,

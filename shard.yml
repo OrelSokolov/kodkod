@@ -9,6 +9,11 @@ description: |
 authors:
   - Oleg
 
+# Async re-highlighting runs on Fiber::ExecutionContext::Parallel,
+# which exists (and is on by default) from Crystal 1.21 — see
+# src/editor_buffer.cr.
+crystal: ">= 1.21.0"
+
 dependencies:
   egui-cr:
     github: OrelSokolov/egui.cr
@@ -21,6 +26,10 @@ dependencies:
     commit: 2c08afae36cff7199f69698cc7e9aa4cf27b2ea0
   marcel_cr:
     github: OrelSokolov/marcel.cr
+  # Review comments: ActiveRecord-модели поверх SQLite (path-зависимость
+  # на локальный чекаут — ~/active_record.cr, как egui-cr в dev-режиме).
+  active_record_cr:
+    path: ../active_record.cr
 
 license: MIT
 
@@ -38,8 +47,9 @@ binaries:
       # explicit archive: must land ahead of the -l group for plain ld
       # (same reasoning as the Rakefile link_flags)
       linux: [-Llib/egui-cr/lib, lib/egui-cr/lib/libegui_cr_sokol.a]
-      darwin: [-Llib/egui-cr/lib, -L/opt/homebrew/lib, -framework Cocoa,
-               -framework OpenGL, -framework QuartzCore,
+      darwin: [-Llib/egui-cr/lib, -L/opt/homebrew/lib,
+               -L/opt/homebrew/lib/postgresql@18, -framework Cocoa,
+               -framework Metal, -framework QuartzCore,
                -framework AVFoundation, -framework CoreMedia,
                -framework CoreVideo, -framework IOKit]
       windows: [/LIBPATH:lib/egui-cr/lib]

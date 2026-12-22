@@ -3,8 +3,11 @@
 # fuzzy-filtered list of the workspace files. Ranking is RubyMine-like:
 # matches in the file NAME outrank matches confined to the path, and
 # the name is scored on its own (prefix first, then word boundaries,
-# then scattered). Up/Down walk the list, Enter opens, Esc or a click
-# outside closes.
+# then scattered). Folders are entries too, recorded with a trailing
+# '/' — a query like "db/" surfaces the db/ folder itself, and picking
+# it reveals the folder in the explorer instead of opening it (the
+# trailing '/' is how the app tells the two picks apart). Up/Down walk
+# the list, Enter opens, Esc or a click outside closes.
 #
 # The panel is a framework `ctx.popup`: riding the Foreground layer,
 # closed automatically on an outside click. The query field would
@@ -103,7 +106,8 @@ module Kodkod
     end
 
     # Renders the panel (a no-op while closed) and drives its keyboard;
-    # *on_pick* receives the chosen workspace-relative path.
+    # *on_pick* receives the chosen workspace-relative path (a folder
+    # pick ends in '/').
     def show(ctx : Egui::Context, &on_pick : String ->) : Nil
       open = open?(ctx)
       if @was_open && !open && (cb = @on_close)
@@ -276,9 +280,12 @@ module Kodkod
     end
 
     # Byte offset of the file name within a workspace-relative path
-    # (0 for root files). Paths are ASCII, so byte == char offset.
+    # (0 for root files). Folder entries end in '/', which sits AFTER
+    # the name — chomp it or the offset lands one byte short. Paths are
+    # ASCII, so byte == char offset.
     def self.name_offset(path : String) : Int32
-      path.bytesize - File.basename(path).bytesize
+      p = path.ends_with?('/') ? path.rchop : path
+      p.bytesize - File.basename(p).bytesize
     end
 
     # The visible rows for *query* (uncached, for callers/tests): with
@@ -331,9 +338,11 @@ module Kodkod
 
     # --- the file walk ---------------------------------------------------
 
-    # Every workspace file as a sorted list of folder-relative paths.
-    # Hidden entries (and `.git`, always) are skipped unless asked; a
-    # depth cap breaks symlink cycles, a size cap bounds the walk.
+    # Every workspace file AND folder as a sorted list of
+    # folder-relative paths — folders carry a trailing '/' (the marker
+    # the query can target and the app's pick handler reads). Hidden
+    # entries (and `.git`, always) are skipped unless asked; a depth
+    # cap breaks symlink cycles, a size cap bounds the walk.
     def self.files_under(folder : String, show_hidden : Bool) : Array(String)
       files = [] of String
       walk(folder, "", show_hidden, files, 0)
@@ -354,6 +363,10 @@ module Kodkod
         # listed vendored noise instead of src/.
         next if File.symlink?(path)
         if File.directory?(path)
+          # Folders are entries too — recorded with a trailing '/' so a
+          # query like "db/" matches the folder itself (not just its
+          # contents) and the pick handler can tell folders from files.
+          acc << "#{relname}/"
           walk(path, relname, show_hidden, acc, depth + 1)
         else
           acc << relname
@@ -380,18 +393,25 @@ module Kodkod
       pad = style.spacing.button_padding
       painter = ui.painter
 
+      # Folder rows carry a trailing '/': the name renders WITH it (what
+      # the user typed to find the folder), but the dir prefix and the
+      # match offsets are computed on the chomped path — File.dirname
+      # and File.basename already ignore the slash, the arithmetic
+      # around them does not.
+      is_dir = path.ends_with?('/')
       name = File.basename(path)
-      dir = File.dirname(path)
+      dir = File.dirname(is_dir ? path.rchop : path)
       has_dir = dir != "."
+      label = is_dir ? "#{name}/" : name
       positions = result.try(&.positions) || [] of Int32
       # Matched positions are indexes into the REL path; the name is
       # its suffix, the dir its prefix.
-      base_off = path.size - name.size
+      base_off = self.class.name_offset(path)
       name_hits = positions.select { |p| p >= base_off }.map(&.- base_off)
       dir_hits = has_dir ? positions.select { |p| p < dir.size } : [] of Int32
 
       sep = "  ·  "
-      natural = fonts.measure(name, fs).x +
+      natural = fonts.measure(label, fs).x +
                 (has_dir ? fonts.measure(sep + dir, fs).x : 0.0)
       height = {fonts.measure(name, fs).y + 2 * pad.y,
                  style.spacing.interact_size.y}.max
@@ -415,12 +435,12 @@ module Kodkod
       if natural > rect.width - 2 * pad.x
         # Too long for the panel: truncate plain (no highlight) like
         # SelectableLabel's Fonts#fit fallback.
-        label = has_dir ? "#{name}#{sep}#{dir}" : name
+        text = has_dir ? "#{label}#{sep}#{dir}" : label
         painter.text(Egui::Pos2.new(x, rect.center.y),
-          fonts.fit(label, fs, {rect.width - 2 * pad.x, 0.0}.max), fs,
+          fonts.fit(text, fs, {rect.width - 2 * pad.x, 0.0}.max), fs,
           visuals.text_color, family: face_family, bold: face_bold)
       else
-        x = paint_segments(painter, fonts, x, rect.center.y, name,
+        x = paint_segments(painter, fonts, x, rect.center.y, label,
           name_hits, visuals.text_color, visuals.hyperlink_color,
           fs, face_family, face_bold)
         if has_dir

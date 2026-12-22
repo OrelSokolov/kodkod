@@ -61,7 +61,7 @@ module Kodkod
         p.on("--no-dir", "Start without a workspace folder") { no_dir = true }
         # Consumed by Egui::CLI before this parser runs; listed so
         # --help documents it.
-        p.on("--page ROUTE", "Deep-link router route, e.g. root/settings") { }
+        p.on("--page ROUTE", "Deep-link router route, e.g. main/settings") { }
         p.on("-h", "--help", "Show this help and exit") { help = true }
         p.on("--version", "Show version and exit") { version = true }
         p.invalid_option { |opt| error = "unknown option #{opt}" }

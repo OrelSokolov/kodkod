@@ -29,7 +29,7 @@ describe "settings page" do
     app = SettingsTestApp.new([] of String)
     ctx = Egui::Context.new
     5.times { |i| settings_frame(app, ctx, time: 0.016 * (i + 1)) }
-    ctx.router.navigate("root/settings")
+    redirect_to ctx, "main/settings"
     settings_frame(app, ctx, time: 0.1)
     # Let the default-open expanders finish their reveal (one measuring
     # frame + the 0.2 s slide) before sweeping the pointer.
@@ -56,7 +56,7 @@ describe "settings page" do
     app.i18n.locale = "en"
     ctx = Egui::Context.new
     3.times { |i| settings_frame(app, ctx, time: 0.016 * (i + 1)) }
-    ctx.router.navigate("root/settings")
+    redirect_to ctx, "main/settings"
     now = 0.1
     cmds = settings_frame(app, ctx, time: now)
     # Pump the clock (monotonic — animations read it) past the expanders'

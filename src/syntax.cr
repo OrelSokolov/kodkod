@@ -31,6 +31,18 @@ module Kodkod
       Highlight.tokens(code, lang).try &.map { |t| Token.new(t[0], t[1]) }
     end
 
+    # Compile the language's grammar modes NOW, on the CALLER's thread:
+    # highlight.cr compiles lazily into its SHARED registry, so the
+    # one-time mutation must stay serialized on one thread. Once done,
+    # `compile_mode` early-returns on `is_compiled?` and pool-side
+    # tokenization jobs never touch shared state. Cheap no-op for an
+    # already-compiled language.
+    def self.ensure_compiled(lang : String) : Nil
+      mode = Highlight::HLJS.default.get_language(lang)
+      return if mode.nil? || mode.is_compiled?
+      Highlight::LanguageCompiler.new(mode).compile_language
+    end
+
     # Whether an identifier inside a token of this scope may still be
     # a definition REFERENCE (the editor's Ctrl-link layer): prose
     # scopes — comments, strings, regexps, quotes — are not code, and

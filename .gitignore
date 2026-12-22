@@ -6,6 +6,8 @@
 /build/
 /builds/
 /crosspacks/
+/.build/
+/.kodkod_scroll
 
 # voice: built capture lib + copied ffi + generated miniaudio impl
 /ext/*.o

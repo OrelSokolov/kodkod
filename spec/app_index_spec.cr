@@ -51,7 +51,7 @@ describe "app project indexing" do
         defs.first.line.should eq(1)
 
         # The Indexing page renders without raising and resets nothing.
-        ctx.router.navigate("root/indexing")
+        redirect_to ctx, "main/indexing"
         2.times { |i| index_frame(app, ctx, time: 0.2 + i * 0.016) }
         app.index.has_name?("helper").should be_true
       ensure
@@ -103,7 +103,7 @@ describe "jump caret visibility" do
         # (the page's own widgets). Then jump to a def in the SAME
         # tab: no tab change happens, so the caret would stay
         # unfocused without the pending-focus order.
-        ctx.router.navigate("root/indexing")
+        redirect_to ctx, "main/indexing"
         2.times { |i| index_frame(app, ctx, time: 0.1 + i * 0.016) }
         d = app.index.lookup("helper").first
         app.jump(d)

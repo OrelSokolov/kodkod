@@ -25,7 +25,8 @@ describe Kodkod::QuickOpen do
         Dir.mkdir(File.join(dir, "src", "syntax"))
         File.touch(File.join(dir, "src", "syntax", "engine.cr"))
         Kodkod::QuickOpen.files_under(dir, show_hidden: false)
-          .should eq(["app.cr", "src/syntax/engine.cr", "src/vim_mode.cr"])
+          .should eq(["app.cr", "src/", "src/syntax/",
+                      "src/syntax/engine.cr", "src/vim_mode.cr"])
       end
     end
 
@@ -42,7 +43,7 @@ describe Kodkod::QuickOpen do
         # .git stays hidden even with show_hidden — it is never a
         # search target, just noise.
         Kodkod::QuickOpen.files_under(dir, show_hidden: true)
-          .should eq([".cache/x.bin", ".hidden", "visible.txt"])
+          .should eq([".cache/", ".cache/x.bin", ".hidden", "visible.txt"])
       end
     end
     it "does not follow symlinked directories (shard lib loops)" do
@@ -53,8 +54,16 @@ describe Kodkod::QuickOpen do
         # would recurse until the caps cut the walk off.
         File.symlink(dir, File.join(dir, "loop"))
         Kodkod::QuickOpen.files_under(dir, show_hidden: false)
-          .should eq(["src/a.cr"])
+          .should eq(["src/", "src/a.cr"])
       end
+    end
+  end
+
+  describe ".name_offset" do
+    it "accounts for a folder entry's trailing slash" do
+      Kodkod::QuickOpen.name_offset("db/").should eq(0)
+      Kodkod::QuickOpen.name_offset("src/syntax/").should eq(4)
+      Kodkod::QuickOpen.name_offset("src/app.cr").should eq(4)
     end
   end
 
@@ -64,6 +73,21 @@ describe Kodkod::QuickOpen do
       rows = Kodkod::QuickOpen.rank(files, "")
       rows.map(&.[0]).should eq(["b.txt", "a.txt"])
       rows.map(&.[1]).should eq([nil, nil])
+    end
+
+    it "surfaces the folder itself for a path-like query (\"db/\")" do
+      # Typing "db/" is asking for the FOLDER, not just its files: the
+      # folder row (a name-tier match on "db/") outranks its contents
+      # (path-tier matches).
+      files = ["db/schema.sql", "db/", "src/app.cr"]
+      rows = Kodkod::QuickOpen.rank(files, "db/")
+      rows.map(&.[0]).should eq(["db/", "db/schema.sql"])
+    end
+
+    it "finds a folder by its name like a file" do
+      files = ["src/syntax/", "src/syntax/engine.cr", "README.md"]
+      rows = Kodkod::QuickOpen.rank(files, "syn")
+      rows.map(&.[0]).first(2).should eq(["src/syntax/", "src/syntax/engine.cr"])
     end
 
     it "filters and ranks by fuzzy score, best first" do

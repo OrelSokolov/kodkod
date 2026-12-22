@@ -99,7 +99,16 @@ def link_flags
     # AVFoundation/CoreMedia/CoreVideo: the sokol shim's camera + mic
     # sections reference them; IOKit — the WakeLock IOPMAssertion* calls.
     # Without the frameworks the final link dies on undefined symbols.
-    flag = "#{flag} #{ft_libs} -framework Cocoa -framework OpenGL " \
+    # libpq: active_record_cr тянет pg-шард; homebrew ставит libpq в
+    # versioned-каталог, не видимый линкеру по умолчанию.
+    pq_libs = Dir["/opt/homebrew/opt/postgresql*/lib"].map { |d| "-L#{d}" }
+    pq_libs << "-L/usr/local/opt/libpq/lib" if File.directory?("/usr/local/opt/libpq/lib")
+    pq_libs = ["-L/opt/homebrew/lib/postgresql@18"] if pq_libs.empty?
+    # Metal, не OpenGL: egui-cr на macOS теперь собирает sokol-шим с
+    # бэкендом Metal по умолчанию (см. METAL.md) — линковка требует
+    # -framework Metal (CAMetalLayer — QuartzCore, zero-copy видео —
+    # CoreVideo).
+    flag = "#{flag} #{ft_libs} #{pq_libs.join(" ")} -framework Cocoa -framework Metal " \
            "-framework QuartzCore -framework AVFoundation " \
            "-framework CoreMedia -framework CoreVideo -framework IOKit"
   elsif !WINDOWS
@@ -216,9 +225,20 @@ task "build:release" => ["build:native", "build:rec"] do
   build_app("--release ", "release")
 end
 
-desc "Run the spec suite (headless — no GPU needed)"
+desc "Migrate the review DB (DATABASE_URL / KODKOD_REVIEW_DATA override) and refresh db/schema.yml"
+task "db:migrate" do
+  sh "crystal run scripts/migrate.cr"
+end
+
+desc "Run the spec suite (headless — no GPU needed). Passes the libpq -L flags active_record_cr needs (plain `crystal spec` lacks them on macOS)"
 task :spec do
-  sh "crystal spec"
+  flags = ""
+  if DARWIN
+    pq = Dir["/opt/homebrew/opt/postgresql*/lib"].map { |d| "-L#{d}" }
+    pq << "-L/usr/local/opt/libpq/lib" if File.directory?("/usr/local/opt/libpq/lib")
+    flags = pq.join(" ")
+  end
+  sh "crystal spec #{flags.empty? ? "" : %(--link-flags "#{flags}")}"
 end
 
 task default: ["build:dev"]

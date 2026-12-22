@@ -115,6 +115,11 @@ src/
   file_viewer.cr     the image tab: PNG (stb_image) / SVG (NanoSVG),
                      wheel zoom, drag pan, double-click refits
   rope.cr            the text buffer (piece-free rope; huge files)
+  review/            code review comments (ActiveRecord + SQLite):
+                      FNV-hash anchors per file, line-range regions,
+                      re-anchoring when the file changes, floating
+                      overlay widgets over the editor, per-comment and
+                      per-file LLM prompts (see “Code review”)
   voice/             voice input (GigaAM via gigastt-ffi, dlopen):
                       mic capture → WAV → SQLite queue per project →
                       transcript inserted at the caret; the Voice page
@@ -124,7 +129,12 @@ src/
     palette.cr       scope → color
     grammars/        crystal (highlight.js has none); the other 38
                      languages come from the shard
-spec/                305 examples, headless (no GPU)
+db/                  review-DB migrations (Rails naming convention;
+                     applied automatically at app start) + schema.yml —
+                     the active_record.cr model-codegen input
+scripts/migrate.cr  dev entry: migrate the review DB + refresh
+                     db/schema.yml
+spec/                345 examples, headless (no GPU)
 ```
 
 Voice input notes: `rake build:dev` also builds `ext/libkodkod_rec.so`
@@ -144,3 +154,57 @@ the box, plus kodkod's own Crystal grammar registered into the
 shard's HLJS instance at require time. Highlighting re-runs per edit
 and is disabled beyond 512 KB (`HIGHLIGHT_MAX_CHARS` in
 `editor_buffer.cr`).
+
+## Code review
+
+Review comments for code written by AI agents — one author, one
+comment per region. The storage is ActiveRecord (the
+[active_record.cr](https://github.com/OrelSokolov/active_record.cr)
+shard, a path dependency on `~/active_record.cr`) over SQLite:
+`review_comments` rows keyed by the file's absolute path, an FNV-1a-64
+hash of the file's content and a 0-based inclusive line range; the DB
+lives under the user data dir (`KODKOD_REVIEW_DATA` overrides; a
+`DATABASE_URL` switches to PostgreSQL). Migrations apply
+automatically at startup; `rake db:migrate` (or
+`crystal run scripts/migrate.cr`) refreshes `db/schema.yml` — the
+compile-time input for the model attribute codegen.
+
+- **Anchoring**: a comment stores the file's FNV hash and the text of
+  its region (`anchor_text`). When the content changes (agent rewrite,
+  reload, your own edits — re-checked ~0.25 s after the last edit),
+  the anchor text is searched in the new content: found once → the
+  comment moves to the new lines; gone or duplicated → it is marked
+  *outdated* (dimmed, badge, kept at clamped lines) until the region
+  comes back.
+- **Widgets**: comments float over the code at the right edge and ride
+  the scroll; the region is highlighted with a translucent band. The
+  widget is a rounded semi-transparent black rectangle; it collapses
+  by sliding right (click the « handle), expands on click. Double-click
+  the body to edit (textarea), ✓ at the bottom confirms, 🗑 / ✕ deletes
+  through a confirmation modal. One comment per region — overlapping
+  regions are rejected.
+- **Adding**: right-click in the editor → *Comment Selection* (the
+  selected lines, or the caret's line without a selection).
+- **The Review menu**: *Show Review…* opens the review page
+  (`root/review`) — master-detail: the LEFT SIDEBAR shows the project
+  tree filtered to the files that carry comments (the file set comes
+  from an ActiveRecord query over the review DB), each row with a
+  right-aligned comment count; clicking a sidebar row SELECTS the
+  file (staying on the page — the name is shown only there), and the
+  content area renders that file's `review_card`s only (an `L12–18`
+  badge, an "outdated" chip, a dark syntax-highlighted code panel
+  with line numbers read from disk, the remark under it). Click a
+  card to open the file at the comment; *Copy All* puts every comment
+  of the project into the clipboard as one per-file-sections prompt.
+- **LLM prompts**: 📋 on a widget copies that comment as a prompt
+  (file, lines, the region's code, the remark); right-click → *Copy
+  Review Report* copies all comments of the file as one per-file
+  report prompt.
+- **Roadmap**: voice input for comments (the 🎤 button is a stub for
+  it — same GigaAM pipeline as the voice messages).
+
+The `pg` shard that active_record.cr pulls in needs libpq at link
+time: on macOS the Rakefile passes
+`-L/opt/homebrew/lib/postgresql@18` (homebrew keeps libpq in a
+versioned dir); on Linux install `libpq-dev`. Use `rake spec` (it
+passes the -L flags); a plain `crystal spec` needs them manually.

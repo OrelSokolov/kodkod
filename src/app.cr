@@ -30,6 +30,10 @@ require "./quick_open"
 require "./voice/service"
 require "./voice/page"
 require "./voice/strip_component"
+require "./review/db"
+require "./review/service"
+require "./review/overlay"
+require "./review/page"
 
 class KodkodApp < Egui::App
   enable_ecss "kodkod"
@@ -171,6 +175,10 @@ class KodkodApp < Egui::App
   # tree reports moves/clicks back into this reactive (on_cursor:)
   # and reads it next frame (cursor:).
   reactive explorer_cursor = ""
+  # Quick open's FOLDER picks land here (one frame only — cleared after
+  # the tree consumes it, so every pick re-fires): the path to reveal
+  # in the explorer tree, alongside the tree cursor on the same row.
+  @reveal_path : String? = nil
   @folder : String? = nil
   @status = "Ready."
   # The dirty docs awaiting the confirm-close modal (a batch close
@@ -179,7 +187,7 @@ class KodkodApp < Egui::App
   # The disk-change prompts: paths of open files changed externally
   # (fswatch), waiting for their one-at-a-time modal. The path whose
   # modal is currently up sits in @pending_reload (see
-  # pump_reload_queue / the "root/reload" route).
+  # pump_reload_queue / the "main/reload" route).
   @reload_queue = Kodkod::ReloadQueue.new
   @pending_reload : String? = nil
   # One non-recursive fswatch per open text file (the tree's watch
@@ -195,7 +203,7 @@ class KodkodApp < Egui::App
   @quitting = false
   @show_fps = false
   # The fd-exhaustion (maxfiles) page: routed once per watch failure —
-  # see the "root/maxfiles" route and watch_fd_exhausted? below.
+  # see the "main/maxfiles" route and watch_fd_exhausted? below.
   @fd_alert_shown = false
   # The About modal: `@about_open` gates the routed modal page (see
   # Kodkod::About); @about keeps the parsed icon across openings.
@@ -251,6 +259,33 @@ class KodkodApp < Egui::App
   @exml_rt : Egui::Exml::Runtime = Egui::Exml::Runtime.new
   @voice_strip : Kodkod::VoiceStrip
   @voice_strip_node : Egui::Exml::Node
+  # --- review ----------------------------------------------------------
+  # Комментарии ревью поверх кода (src/review/). БД — active_record.cr
+  # поверх SQLite (данные в KODKOD_REVIEW_DATA, см. Review::DB). Сервис
+  # нилабельный: при недоступной базе редактор живёт дальше, просто без
+  # ревью. Оверлей — виджеты в CodeEditor; колбэки подключаются в
+  # wire_review_callbacks.
+  @review_service : Kodkod::Review::Service? = nil
+  @review_overlay : Kodkod::Review::Overlay
+  # Комментарий, ждущий подтверждения удаления (модалка main/review-delete).
+  @pending_review_delete : ReviewComment? = nil
+  # {path, rope version} последней синхронизации якорей — правки в
+  # буфере ре-анкорятся после паузы (см. pump_review), смена файла —
+  # сразу.
+  @review_path : String? = nil
+  @review_version : Int32 = -1
+  @review_edit_at : Time::Instant? = nil
+  # Страница ревью (main/review): master-detail — сайдбар
+  # ReviewSidebar (дерево файлов с комментариями, фильтр — AR-запрос)
+  # ВЫБИРАЕТ файл, контент-область (exml-компонент ReviewPage,
+  # карточка = ReviewBlock) показывает ревью только выбранного.
+  @review_page : Kodkod::Review::ReviewPage? = nil
+  @review_page_node : Egui::Exml::Node? = nil
+  @review_sidebar : Kodkod::Review::ReviewSidebar
+  # Файл, выбранный в сайдбаре ревью (nil → автоподстановка первого
+  # из файлов с комментариями). Сбрасывается, когда файл теряет
+  # последние комментарии.
+  @review_selected : String? = nil
 
   def initialize(files : Array(String) = [] of String, dir : String? = nil,
                  theme : String? = nil)
@@ -275,6 +310,29 @@ class KodkodApp < Egui::App
       ->toggle_voice_recording)
     @exml_renderer.component(@voice_strip)
     @voice_strip_node = Egui::Exml.parse_fragment("<voice_strip/>").first
+
+    # Review: БД подключается и мигрируется на старте (тихо деградирует
+    # при недоступной базе); колбэки виджетов — в review-методах ниже.
+    @review_overlay = Kodkod::Review::Overlay.new(@i18n)
+    @review_sidebar = Kodkod::Review::ReviewSidebar.new(@i18n)
+    begin
+      applied = Kodkod::Review::DB.migrate
+      if applied > 0
+        puts "kodkod review: applied #{applied} migration(s)"
+      end
+      service = Kodkod::Review::Service.new
+      @review_service = service
+      # Show Review — exml-компонент; тот же renderer, что у voice-strip.
+      # Карточки комментариев — виджет review_card (block_component.cr),
+      # повторяется <repeat>-ом прямо в шаблоне страницы.
+      page = Kodkod::Review::ReviewPage.new(service, @i18n)
+      @review_page = page
+      @exml_renderer.component(page)
+      @review_page_node = Egui::Exml.parse_fragment("<review_page/>").first
+    rescue ex
+      STDERR.puts "kodkod: review db unavailable — comments off: #{ex.message}"
+    end
+    wire_review_callbacks
 
     # The ':' command layer: editor builtins live in the runner; the
     # app registers everything that touches tabs, files, or quitting
@@ -420,6 +478,71 @@ class KodkodApp < Egui::App
     end
   end
 
+  # The app menu bar. Drawn ONCE per frame before ctx.routes (see
+  # #update), so it rides on top of every routed page — editor, review,
+  # settings, voice, indexing — instead of being re-declared per page.
+  # (Later this moves into the framework; until then the one call site
+  # in #update is the "duplication".)
+  private def draw_menu_bar(ctx : Egui::Context) : Nil
+    ctx.menu_bar do |bar|
+      bar.menu_button(t("menu.file")) do |menu|
+        menu.menu_item(t("menu.new"), ACTION_NEW)
+        menu.menu_item(t("menu.open"), ACTION_OPEN)
+        menu.menu_item(t("menu.open_folder"), ACTION_OPEN_FOLDER)
+        menu.menu_item(t("menu.go_to_file"), ACTION_QUICK_OPEN)
+        menu.menu_item(t("menu.save"), ACTION_SAVE)
+        menu.menu_item(t("menu.save_as"), ACTION_SAVE_AS)
+        menu.menu_item(t("menu.close_tab"), ACTION_CLOSE)
+        menu.menu_item(t("menu.quit"), ACTION_QUIT)
+      end
+      bar.menu_button(t("menu.edit")) do |menu|
+        menu.menu_item(t("menu.find"), ACTION_SEARCH)
+      end
+      bar.menu_button(t("menu.view")) do |menu|
+        menu.menu_item("#{@settings.show_explorer ? "✓ " : ""}#{t("menu.explorer")}",
+          ACTION_TOGGLE_EXPLORER)
+        menu.menu_item(t("menu.next_tab"), ACTION_NEXT_TAB)
+        menu.menu_item(t("menu.prev_tab"), ACTION_PREV_TAB)
+        menu.menu_item(t("menu.refresh"), ACTION_REFRESH)
+        menu.menu_item("#{@settings.show_hidden ? "✓ " : ""}#{t("menu.hidden")}") do
+          @settings.show_hidden = !@settings.show_hidden
+          save_settings
+        end
+        menu.menu_item("#{@settings.hide_type_annotations ? "✓ " : ""}#{t("menu.hide_annotations")}",
+          ACTION_HIDE_ANNOTATIONS)
+        menu.menu_item("#{@settings.hide_blocks ? "✓ " : ""}#{t("menu.hide_blocks")}",
+          ACTION_HIDE_BLOCKS)
+      end
+      bar.menu_button(t("menu.settings")) do |menu|
+        menu.menu_item(t("menu.settings_open"), ACTION_SETTINGS)
+        menu.menu_item(t("menu.indexing")) do
+          redirect_to ctx, "main/indexing"
+        end
+        menu.menu_item(t("menu.voice")) do
+          redirect_to ctx, "main/voice"
+        end
+        menu.menu_item("#{@vim.enabled? ? "✓ " : ""}#{t("menu.vim")}",
+          ACTION_TOGGLE_VIM)
+        menu.menu_item("#{@show_fps ? "✓ " : ""}#{t("menu.fps")}") do
+          @show_fps = !@show_fps
+        end
+      end
+      bar.menu_button(t("menu.review")) do |menu|
+        menu.menu_item(t("review.show_review")) do
+          redirect_to ctx, "main/review"
+        end
+        menu.menu_item(t("review.copy_all"), icon: :copy) do
+          review_copy_all
+        end
+      end
+      bar.menu_button(t("menu.help")) do |menu|
+        menu.menu_item(t("menu.about")) do
+          open_about(ctx)
+        end
+      end
+    end
+  end
+
   def update(ctx : Egui::Context) : Nil
     ctx.theme = @settings.theme == "Light" ? Egui::Theme.light : Egui::Theme.dark
 
@@ -438,9 +561,9 @@ class KodkodApp < Egui::App
       @hotkeys_ready = true
     end
 
-    # Deep-link: `--page root/about` opens the modal (the same way
-    # root/settings deep-links; the router pops back on Close).
-    @about_open ||= ctx.router.current.page_id == "root/about"
+    # Deep-link: `--page main/about` opens the modal (the same way
+    # main/settings deep-links; the router pops back on Close).
+    @about_open ||= ctx.router.current.page_id == "main/about"
 
     # The disk-change prompts (before the routes block: the modal's
     # decl must register the same frame the queue pops, or the fresh
@@ -453,58 +576,17 @@ class KodkodApp < Egui::App
     # same one-frame-latch reason as pump_reload_queue.
     pump_voice(ctx)
 
-    ctx.routes do |r|
-      r.page "root/root" do
-        ctx.menu_bar do |bar|
-          bar.menu_button(t("menu.file")) do |menu|
-            menu.menu_item(t("menu.new"), ACTION_NEW)
-            menu.menu_item(t("menu.open"), ACTION_OPEN)
-            menu.menu_item(t("menu.open_folder"), ACTION_OPEN_FOLDER)
-            menu.menu_item(t("menu.go_to_file"), ACTION_QUICK_OPEN)
-            menu.menu_item(t("menu.save"), ACTION_SAVE)
-            menu.menu_item(t("menu.save_as"), ACTION_SAVE_AS)
-            menu.menu_item(t("menu.close_tab"), ACTION_CLOSE)
-            menu.menu_item(t("menu.quit"), ACTION_QUIT)
-          end
-          bar.menu_button(t("menu.edit")) do |menu|
-            menu.menu_item(t("menu.find"), ACTION_SEARCH)
-          end
-          bar.menu_button(t("menu.view")) do |menu|
-            menu.menu_item("#{@settings.show_explorer ? "✓ " : ""}#{t("menu.explorer")}",
-              ACTION_TOGGLE_EXPLORER)
-            menu.menu_item(t("menu.next_tab"), ACTION_NEXT_TAB)
-            menu.menu_item(t("menu.prev_tab"), ACTION_PREV_TAB)
-            menu.menu_item(t("menu.refresh"), ACTION_REFRESH)
-            menu.menu_item("#{@settings.show_hidden ? "✓ " : ""}#{t("menu.hidden")}") do
-              @settings.show_hidden = !@settings.show_hidden
-              save_settings
-            end
-            menu.menu_item("#{@settings.hide_type_annotations ? "✓ " : ""}#{t("menu.hide_annotations")}",
-              ACTION_HIDE_ANNOTATIONS)
-            menu.menu_item("#{@settings.hide_blocks ? "✓ " : ""}#{t("menu.hide_blocks")}",
-              ACTION_HIDE_BLOCKS)
-          end
-          bar.menu_button(t("menu.settings")) do |menu|
-            menu.menu_item(t("menu.settings_open"), ACTION_SETTINGS)
-            menu.menu_item(t("menu.indexing")) do
-              ctx.router.navigate("root/indexing")
-            end
-            menu.menu_item(t("menu.voice")) do
-              ctx.router.navigate("root/voice")
-            end
-            menu.menu_item("#{@vim.enabled? ? "✓ " : ""}#{t("menu.vim")}",
-              ACTION_TOGGLE_VIM)
-            menu.menu_item("#{@show_fps ? "✓ " : ""}#{t("menu.fps")}") do
-              @show_fps = !@show_fps
-            end
-          end
-          bar.menu_button(t("menu.help")) do |menu|
-            menu.menu_item(t("menu.about")) do
-              open_about(ctx)
-            end
-          end
-        end
+    # Review: якоря комментариев под текущее содержимое буфера (смена
+    # файла — сразу, правки — после паузы) + список для оверлея.
+    pump_review
 
+    # Менюбар — НАД роутером: рисуется один раз для КАЖДОЙ страницы
+    # (перед ctx.routes, поэтому страница начинается под ним; фрейм-
+    # ворк-уровня «менюбар в самой странице» здесь не нужен).
+    draw_menu_bar(ctx)
+
+    ctx.routes do |r|
+      r.page "main/root" do
         # Explorer: the workspace folder's tree in a resizable panel.
         # Toggled by the show_explorer setting; without an open folder
         # it shows an "Open Folder…" shortcut instead of the tree.
@@ -527,6 +609,7 @@ class KodkodApp < Egui::App
                   cursor: explorer_cursor,
                   show_hidden: @settings.show_hidden,
                   chevrons: false,
+                  reveal: @reveal_path,
                   on_cursor: ->(path : String) {
                     self.explorer_cursor = path
                     nil
@@ -539,6 +622,10 @@ class KodkodApp < Egui::App
                   @explorer_activated = true
                   open_path(path, existing: true) if File.file?(path)
                 end
+                # The reveal is one-shot: the render above consumed it,
+                # so the next folder pick re-fires even on the same
+                # path.
+                @reveal_path = nil
               else
                 ui.label(t("explorer.no_folder"))
                 if ui.button(t("explorer.open")).clicked?
@@ -587,6 +674,7 @@ class KodkodApp < Egui::App
                 hide_blocks: @settings.hide_blocks,
                 on_ctrl_click: goto_on ? ->on_goto_click(Int32) : nil,
                 link_lookup: goto_on ? ->link_word?(String) : nil,
+                review: @review_overlay,
                 on_context_menu: ->(menu : Egui::Ui) {
                   # A distinct local (a captured `buffer` widens to
                   # the nilable re-binding further down this method).
@@ -704,7 +792,7 @@ class KodkodApp < Egui::App
         end
       end
 
-      r.page "root/settings", title: t("settings.title") do |ui|
+      r.page "main/settings", title: t("settings.title") do |ui|
         ui.heading(t("settings.title"))
         ui.expander(t("settings.appearance"), default_open: true) do |body|
           body.label(t("settings.theme"))
@@ -782,9 +870,9 @@ class KodkodApp < Egui::App
 
       # The project-indexing page: the per-folder job queue with live
       # progress, reachable from the Settings menu (deep-linkable like
-      # root/settings). Painter-drawn progress bar — egui-cr has no
+      # main/settings). Painter-drawn progress bar — egui-cr has no
       # progress widget.
-      r.page "root/indexing", title: t("indexing.title") do |ui|
+      r.page "main/indexing", title: t("indexing.title") do |ui|
         ui.heading(t("indexing.title"))
         if (root = @folder)
           ui.label(t("indexing.root", folder: root))
@@ -869,7 +957,7 @@ class KodkodApp < Egui::App
             # The jump opened the file and set the caret, but this
             # page is still the routed view — pop back so the editor
             # (and the jumped-to line) is actually on screen.
-            ctx.router.back if ctx.router.current.page_id == "root/indexing"
+            ctx.router.back if ctx.router.current.page_id == "main/indexing"
           }
         else
           ui.label(t("indexing.no_folder"))
@@ -883,8 +971,55 @@ class KodkodApp < Egui::App
 
       # The voice-input page: model status/download, the record button,
       # the per-project message queue (src/voice/page.cr).
-      r.page "root/voice", title: t("voice.title") do |ui|
+      r.page "main/voice", title: t("voice.title") do |ui|
         @voice_page.render(ui, @folder)
+      end
+
+      # Страница ревью (меню Review). Хедер страницы (back + заголовок)
+      # рисует Page.show и ЗАБИРАЕТ свою полосу из available_rect
+      # (claim_available_rect), поэтому ctx-панели ниже раскладываются
+      # под ним: слева сайдбар — дерево файлов с комментариями (фильтр
+      # — AR-запрос к review-БД, счётчик у каждого файла), справа —
+      # ревью ВЫБРАННОГО файла в central_panel (она отложенная: получит
+      # остаток ПОСЛЕ сайдбара, а не полную ширину страницы — рендерить
+      # в `ui` блока страницы нельзя, он всегда на всю ширину).
+      # Выбранный файл мог потерять последние комментарии — сбрасываем
+      # и автоподставляем первый из списка, чтобы контент не пустовал.
+      r.page "main/review", title: t("review.page_title") do
+        if (svc = @review_service)
+          files = svc.files_with_comments(@folder)
+          if (sel = @review_selected) && !files.includes?(sel)
+            @review_selected = nil
+          end
+          @review_selected ||= files.first?
+          @review_sidebar.active = @review_selected
+          @review_sidebar.empty_text = t("review.empty")
+          ctx.side_panel(:left, "review", width: 240.0) do |pui|
+            with_panel_font(pui.ctx) do
+              pui.label(t("review.files_title"))
+              pui.separator
+              @review_sidebar.render(pui, svc, @folder)
+            end
+          end
+        end
+        ctx.central_panel do |cui|
+          if (page = @review_page) && (node = @review_page_node)
+            page.folder = @folder
+            page.lang_for = ->lang_for(String)
+            page.empty_text = t("review.empty")
+            page.selected = @review_selected
+            # Отчёт прокручивается: карточек может быть много, центральная
+            # панель стала уже (сайдбар слева) — без ScrollArea хвост
+            # был бы недостижим.
+            with_panel_font(cui.ctx) do
+              cui.scroll_area do |scroll|
+                @exml_renderer.render(node, scroll, cui.ctx, @exml_rt)
+              end
+            end
+          else
+            cui.label(t("review.unavailable"))
+          end
+        end
       end
 
       # The fd-exhaustion page: the explorer's recursive kqueue watch
@@ -894,7 +1029,7 @@ class KodkodApp < Egui::App
       # raise-the-limit command (launchctl on macOS), and a restart
       # button: a fresh image re-reads the lifted limit and re-arms
       # under it. Routed once per failure from #update.
-      r.page "root/maxfiles", title: t("maxfiles.title") do |ui|
+      r.page "main/maxfiles", title: t("maxfiles.title") do |ui|
         ui.heading(t("maxfiles.title"))
         command = {% if flag?(:darwin) %}
                     "launchctl limit maxfiles 4096 8192"
@@ -919,7 +1054,7 @@ class KodkodApp < Egui::App
 
       if @pending_close
         pending_doc = @pending_close.not_nil!
-        r.modal "root/confirm-close",
+        r.modal "main/confirm-close",
           title: @quitting ? t("confirm.quit_title") : t("confirm.title"),
           buttons: [t("confirm.save"), t("confirm.discard"), t("confirm.cancel")],
           on_button: ->(label : String) {
@@ -946,7 +1081,7 @@ class KodkodApp < Egui::App
         if reload_doc
           pending_doc = reload_doc.not_nil!
           pending_path = pending_doc.path.not_nil!
-          r.modal "root/reload",
+          r.modal "main/reload",
             title: t("reload.title"),
             buttons: [t("reload.reload"), t("reload.keep")],
             on_button: ->(label : String) {
@@ -962,13 +1097,37 @@ class KodkodApp < Egui::App
       end
 
       if @about_open
-        r.modal "root/about", title: t("about.title"), width: 420.0,
+        r.modal "main/about", title: t("about.title"), width: 420.0,
           buttons: [t("about.close")],
           on_button: ->(label : String) {
             @about_open = false
             ctx.router.back
           } do |ui|
           @about.show(ui)
+        end
+      end
+
+      # Review: подтверждение удаления комментария (крестик виджета).
+      if (pending = @pending_review_delete)
+        a0, a1 = pending.line_range
+        r.modal "main/review-delete",
+          title: t("review.delete_title"),
+          buttons: [t("review.delete_confirm"), t("review.delete_cancel")],
+          on_button: ->(label : String) {
+            @pending_review_delete = nil
+            ctx.router.back
+            if label == t("review.delete_confirm") &&
+               (svc = @review_service)
+              svc.delete(pending)
+              @review_overlay.cancel_edit
+              @status = t("review.status.deleted")
+            end
+          } do |ui|
+          ui.label(t("review.delete_body", lines: "#{a0 + 1}–#{a1 + 1}"))
+          # Текст комментария — как подтверждение, что удаляемо то самое.
+          if (body = pending.body) && !body.empty?
+            ui.label(body)
+          end
         end
       end
     end
@@ -981,19 +1140,30 @@ class KodkodApp < Egui::App
        (Kodkod::FileTree.watch_fd_exhausted? ||
         !!@folder_watch.try(&.fd_exhausted?))
       @fd_alert_shown = true
-      ctx.router.navigate("root/maxfiles")
+      redirect_to ctx, "main/maxfiles"
     end
 
     # Files dropped onto the window open as tabs.
     ctx.input.dropped_files.each { |path| open_path(path) }
 
     # The Ctrl+P fuzzy file finder: rows are workspace-relative, the
-    # pick joins them back onto the open folder. Closing it hands focus
-    # back to the active editor (the query field cleared it).
+    # pick joins them back onto the open folder (a FOLDER row ends in
+    # '/' — it is revealed in the explorer instead of opened as a
+    # tab). Closing it hands focus back to the active editor (the
+    # query field cleared it).
     @quick_open.hint = t("quickopen.hint")
     @quick_open.show(ctx) do |rel|
       if (folder = @folder)
-        open_path(File.join(folder, rel), existing: true)
+        if rel.ends_with?('/')
+          # The tree cursor rides along with the reveal so the folder
+          # row is highlighted and the arrows can continue from it.
+          dir = File.join(folder, rel.chomp('/'))
+          self.explorer_cursor = dir
+          @reveal_path = dir
+          ctx.request_repaint
+        else
+          open_path(File.join(folder, rel), existing: true)
+        end
       end
     end
 
@@ -1152,7 +1322,7 @@ class KodkodApp < Egui::App
     if (doc = @docs[selected]?) && (buf = doc.buffer?) && (fid = doc.focus_id)
       insert_voice_text(ctx, buf, fid, text)
       Kodkod::CodeEditor.request_focus(ctx, fid)
-      ctx.router.back if ctx.router.current.page_id == "root/voice"
+      ctx.router.back if ctx.router.current.page_id == "main/voice"
     end
   end
 
@@ -1163,6 +1333,210 @@ class KodkodApp < Egui::App
                                 text : String) : Nil
     Kodkod::CodeEditor.insert_text(ctx, buf, fid,
       Kodkod::Voice::Service.wrap_text(text))
+  end
+
+  # --- review -----------------------------------------------------------
+
+  # Колбэки оверлея (см. Review::Overlay): все трогают активный таб и
+  # сервис, все — UI-поток.
+  private def wire_review_callbacks : Nil
+    o = @review_overlay
+    o.on_save_draft = ->(body : String) {
+      review_save_draft(body)
+    }
+    o.on_update = ->(c : ReviewComment, body : String) {
+      ok = false
+      if (svc = @review_service) && svc.update_body(c, body)
+        @status = t("review.status.updated")
+        ok = true
+      else
+        @status = t("review.status.empty_body")
+      end
+      ok
+    }
+    o.on_delete = ->(c : ReviewComment) {
+      # Модалка подтверждения — один вопрос за раз, как confirm-close.
+      return if @pending_close || @pending_reload || @pending_review_delete
+      @pending_review_delete = c
+      redirect_to ctx, "main/review-delete"
+      nil
+    }
+    o.on_copy = ->(c : ReviewComment) {
+      doc = @docs[selected]?
+      if (buf = doc.try(&.buffer?)) && (svc = @review_service) &&
+         (path = buf.path)
+        Egui::SystemPorts::Clipboard.text = svc.comment_prompt(
+          c, relative_to_folder(path), buf.rope, lang_for(path))
+        @status = t("review.status.copied")
+      end
+      nil
+    }
+    o.on_voice_stub = -> {
+      # Заглушка: голосовой ввод комментариев — в планах (см. README).
+      @status = t("review.voice_stub")
+      nil
+    }
+    # Страница ревью: клик по карточке/шапке файла в контент-области —
+    # открыть файл на первом комментарии и вернуться в редактор.
+    if (page = @review_page)
+      page.on_open = ->review_open_file(String, Int32)
+    end
+    # Сайдбар: клик по файлу — выбрать его для контент-области
+    # (перехода в редактор нет).
+    @review_sidebar.on_select = ->review_select_file(String)
+  end
+
+  # Черновик → запись: область из оверлея, якорь — текст диапазона,
+  # хэш — FNV текущего содержимого. false = область занята/пустой
+  # текст (оверлей оставит редактирование открытым).
+  private def review_save_draft(body : String) : Bool
+    return false if body.strip.empty?
+    doc = @docs[selected]? || return false
+    buf = doc.buffer? || return false
+    path = buf.path || return false
+    svc = @review_service || return false
+    region = @review_overlay.draft_region || return false
+    a0, a1 = region
+    anchor = review_region_text(buf.rope, a0, a1)
+    if (c = svc.add(path, Kodkod::Review::Fnv.hex(buf.rope.to_s),
+                    a0, a1, anchor, body))
+      @status = t("review.status.created", line: c.line_start!.to_i32 + 1)
+      true
+    else
+      @status = t("review.status.region_taken")
+      false
+    end
+  end
+
+  # Контекстное меню → новый комментарий: выделение задаёт диапазон
+  # строк, без выделения — строка каретки. Конфликт областей (в одной
+  # области не бывает двух комментариев) отсекаем сразу.
+  private def review_add_comment(ctx : Egui::Context,
+                                 buffer : Kodkod::EditorBuffer,
+                                 fid : String) : Nil
+    svc = @review_service || return
+    path = buffer.path || return
+    rope = buffer.rope
+    if (sel = Kodkod::CodeEditor.selection(ctx, fid))
+      l0 = rope.line_of(sel[0])
+      l1 = rope.line_of({sel[1] - 1, sel[0]}.max)
+    else
+      cur = Kodkod::CodeEditor.cursor_offset(ctx, fid)
+      l0 = l1 = rope.line_of(cur)
+    end
+    if svc.region_taken?(path, l0, l1)
+      @status = t("review.status.region_taken")
+      return
+    end
+    @review_overlay.begin_draft(l0, l1)
+    # Область (и виджет-черновик) должна быть на экране.
+    Kodkod::CodeEditor.scroll_to_line(ctx, buffer, fid, l0)
+  end
+
+  # Пофайловый отчёт одним промптом — «тупо скопировать комментарии».
+  private def review_copy_report(buffer : Kodkod::EditorBuffer) : Nil
+    svc = @review_service || return
+    path = buffer.path || return
+    name = relative_to_folder(path)
+    prompt = svc.file_report_prompt(path, name, buffer.rope, lang_for(path))
+    if prompt.empty?
+      @status = t("review.status.no_comments")
+    else
+      Egui::SystemPorts::Clipboard.text = prompt
+      @status = t("review.status.report_copied",
+        path: name, n: svc.comments_for(path).size)
+    end
+  end
+
+  # Copy All (меню Review): все комментарии всех файлов проекта одним
+  # промптом — пофайловые секции с кодом областей с диска.
+  private def review_copy_all : Nil
+    svc = @review_service || return
+    files = svc.files_with_comments(@folder)
+    files = files.reject { |p| svc.comments_for(p).empty? }
+    if files.empty?
+      @status = t("review.status.no_comments")
+      return
+    end
+    total = files.sum { |p| svc.comments_for(p).size }
+    prompt = String.build do |io|
+      files.each do |path|
+        rope = begin
+          Kodkod::Rope.new(File.read(path))
+        rescue File::Error | IO::Error
+          nil
+        end
+        io << svc.file_report_prompt(path, relative_to_folder(path), rope,
+          lang_for(path))
+        io << '\n'
+      end
+    end
+    Egui::SystemPorts::Clipboard.text = prompt
+    @status = t("review.status.all_copied", files: files.size, comments: total)
+  end
+
+  # Клик по карточке/шапке файла в контент-области ревью: открыть файл,
+  # поставить карет на первую строку области и вернуться в редактор.
+  private def review_open_file(path : String, line : Int32) : Nil
+    if open_path(path, existing: true)
+      if (doc = @docs.find { |d| d.path == File.expand_path(path) }) &&
+         (buffer = doc.buffer?) && (fid = doc.focus_id)
+        Kodkod::CodeEditor.goto_line(ctx, buffer, fid, line)
+        # Re-assert в первом кадре рендера редактора (как jump_to).
+        @pending_goto = {fid, line, 0}
+        @pending_focus_fid = fid
+      end
+    end
+    ctx.router.back if ctx.router.current.page_id == "main/review"
+  end
+
+  # Клик по файлу в сайдбаре ревью: выбрать его — контент-область
+  # покажет ревью только этого файла (без перехода в редактор).
+  private def review_select_file(path : String) : Nil
+    @review_selected = path
+  end
+
+  # Текст диапазона строк [a0, a1] (якорь ре-анкоринга).
+  private def review_region_text(rope : Kodkod::Rope, a0 : Int32,
+                                 a1 : Int32) : String
+    last = {rope.line_count - 1, 0}.max
+    a0.clamp(0, last).upto(a1.clamp(0, last))
+      .map { |li| rope.line_text(li) }.join('\n')
+  end
+
+  # Якоря комментариев под текущее содержимое АКТИВНОГО буфера: смена
+  # файла — сразу, правки — после паузы (как debounce подсветки: кадры
+  # редки без ввода, таймер подсветки будит цикл на ~0.25 c). Заодно —
+  # список комментариев для оверлея и сброс черновика при уходе с файла.
+  private def pump_review : Nil
+    o = @review_overlay
+    buf = @docs[selected]?.try(&.buffer?)
+    path = buf.try(&.path)
+    if buf.nil? || path.nil? || (svc = @review_service).nil?
+      o.comments = [] of ReviewComment
+      return
+    end
+    if @review_path != path
+      @review_path = path
+      @review_version = buf.version
+      @review_edit_at = nil
+      o.cancel_edit # черновик/правка привязаны к СТАРОМУ файлу
+      sync_review(svc, path, buf)
+    elsif @review_version != buf.version
+      @review_edit_at ||= Time.instant
+      if (Time.instant - @review_edit_at.not_nil!) > 0.25.seconds
+        @review_version = buf.version
+        @review_edit_at = nil
+        sync_review(svc, path, buf)
+      end
+    end
+    o.comments = svc.comments_for(path)
+  end
+
+  private def sync_review(svc : Kodkod::Review::Service, path : String,
+                          buf : Kodkod::EditorBuffer) : Nil
+    moved = svc.sync(path, buf.rope)
+    @status = t("review.status.synced", n: moved) if moved > 0
   end
 
   private def t(key : String, **args) : String
@@ -1206,7 +1580,7 @@ class KodkodApp < Egui::App
     if ctx.consume_action(ACTION_VOICE_RECORD)
       toggle_voice_recording
     end
-    ctx.router.navigate("root/settings") if ctx.consume_action(ACTION_SETTINGS)
+    redirect_to ctx, "main/settings" if ctx.consume_action(ACTION_SETTINGS)
   end
 
   private def toggle_explorer : Nil
@@ -1276,7 +1650,7 @@ class KodkodApp < Egui::App
   # The About modal (a routed page — see Kodkod::About).
   private def open_about(ctx : Egui::Context) : Nil
     @about_open = true
-    ctx.router.navigate("root/about")
+    redirect_to ctx, "main/about"
   end
 
   private def new_doc : Nil
@@ -1442,7 +1816,7 @@ class KodkodApp < Egui::App
     ctx.request_repaint # wake the loop for pump_reload_queue
   end
 
-  # Show the next queued prompt as the "root/reload" modal. One at a
+  # Show the next queued prompt as the "main/reload" modal. One at a
   # time (any modal already up stands first in line), and only when
   # the user is AT the window — a key press or click this frame is the
   # focus signal (the backend exposes no window-focus event; input
@@ -1458,7 +1832,7 @@ class KodkodApp < Egui::App
     if (doc = @docs.find { |d| d.path == path }) && (buf = doc.buffer?) &&
        buf.changed_on_disk?
       @pending_reload = path
-      ctx.router.navigate("root/reload")
+      redirect_to ctx, "main/reload"
     end
   end
 
@@ -1554,6 +1928,20 @@ class KodkodApp < Egui::App
         end
       end
     end
+    # Review: комментарий на выделение (или строку каретки) + пофайловый
+    # отчёт промптом. Только для сохранённых на диске файлов (комментарий
+    # привязан к path) и при живой ревью-БД.
+    if (path = buffer.path) && (svc = @review_service)
+      menu.separator
+      menu.menu_item(t("review.add_comment"), icon: :copy) do
+        review_add_comment(ctx, buffer, fid)
+      end
+      menu.enabled(!svc.comments_for(path).empty?) do |m|
+        m.menu_item(t("review.copy_report"), icon: :copy) do
+          review_copy_report(buffer)
+        end
+      end
+    end
     menu.enabled(!Egui::SystemPorts::Clipboard.text.to_s.empty?) do |m|
       m.menu_item(t("edit.paste"), icon: :paste, hotkey: "Ctrl+V") do
         if (paste = Egui::SystemPorts::Clipboard.text)
@@ -1593,7 +1981,7 @@ class KodkodApp < Egui::App
     return if @quitting
     if (next_doc = @close_queue.first?)
       @pending_close = next_doc
-      ctx.router.navigate("root/confirm-close")
+      redirect_to ctx, "main/confirm-close"
     end
   end
 
@@ -1602,7 +1990,7 @@ class KodkodApp < Egui::App
     return if @pending_close || @pending_reload
     if doc.dirty?
       @pending_close = doc
-      ctx.router.navigate("root/confirm-close")
+      redirect_to ctx, "main/confirm-close"
     else
       do_close(doc)
     end
@@ -1623,7 +2011,7 @@ class KodkodApp < Egui::App
       @reload_queue.remove(path)
       if @pending_reload == path
         @pending_reload = nil
-        ctx.router.back if ctx.router.current.page_id == "root/reload"
+        ctx.router.back if ctx.router.current.page_id == "main/reload"
       end
     end
     @status = t("status.closed", title: doc.title)
@@ -1660,7 +2048,7 @@ class KodkodApp < Egui::App
     else
       @quitting = true
       @pending_close = dirty.first
-      ctx.router.navigate("root/confirm-close")
+      redirect_to ctx, "main/confirm-close"
     end
   end
 
@@ -1671,7 +2059,7 @@ class KodkodApp < Egui::App
       Egui::SystemPorts::Quit.quit!
     else
       @pending_close = dirty.first
-      ctx.router.navigate("root/confirm-close")
+      redirect_to ctx, "main/confirm-close"
     end
   end
 

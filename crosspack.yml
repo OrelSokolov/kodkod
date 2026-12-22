@@ -76,7 +76,7 @@ build:
         arch:
           verify: pacman -Qi libx11
           install: sudo pacman -S --needed --noconfirm libx11 libxcursor libxext libxfixes libxi libxrender mesa
-        darwin: { verify: cc --version }       # OpenGL headers ship with the CLT
+        darwin: { verify: cc --version }       # Metal headers ship with the CLT
         windows: { verify: where link }           # gl.h ships with the Windows SDK
 
   # One entry per build host (native builds — the Rakefile already
@@ -165,7 +165,7 @@ deps:
         "*": [libglvnd]
       opensuse:
         "*": [libGL1]
-      macos: system                          # OpenGL framework — part of the OS
+      macos: system                          # Metal framework — part of the OS
       windows: system                        # opengl32.dll — system DLL
 
   x11:

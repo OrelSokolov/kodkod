@@ -382,7 +382,7 @@ describe Kodkod::VimMode do
     b.text.should eq("")
   end
 
-  it "V c deletes the line and enters insert" do
+  it "V c clears the line and enters insert" do
     ctx = Egui::Context.new
     vim = Kodkod::VimMode.new
     b = Kodkod::EditorBuffer.new("one\ntwo\n")
@@ -393,9 +393,9 @@ describe Kodkod::VimMode do
     vim_frame(ctx, vim, b, "v1", events: type("V"), time: 0.048)
     vim_frame(ctx, vim, b, "v1", events: type("c"), time: 0.064)
     vim.mode.insert?.should be_true
-    b.text.should eq("two\n")
+    b.text.should eq("\ntwo\n") # one empty line replaces the range
     vim_frame(ctx, vim, b, "v1", events: type("X"), time: 0.08)
-    b.text.should eq("Xtwo\n")
+    b.text.should eq("X\ntwo\n")
   end
 
   it "V then v switches to charwise keeping visual mode" do
@@ -624,5 +624,179 @@ describe Kodkod::VimMode do
       time: 0.064)
     Egui::SystemPorts::Clipboard.text.should eq("he")
     vim.mode.normal?.should be_true
+  end
+
+  it "J joins two lines with one space, caret on the join" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("one\ntwo\n")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("J"), time: 0.048)
+    b.text.should eq("one two\n")
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 3}) # on the space
+  end
+
+  it "3J joins three lines (two joins)" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("a\nb\nc\nd")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("3J"), time: 0.048)
+    b.text.should eq("a b c\nd")
+  end
+
+  it "J eats the next line's indent, no space before ')'" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("one\n  two")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("J"), time: 0.048)
+    b.text.should eq("one two") # indent gone, one space
+
+    b2 = Kodkod::EditorBuffer.new("foo(\n)")
+    vim_frame(ctx, vim, b2, "v1", time: 0.064) # frame for the new buffer
+    Kodkod::CodeEditor.set_cursor(ctx, b2, "v1", 0, 3)
+    vim_frame(ctx, vim, b2, "v1", events: type("J"), time: 0.08)
+    b2.text.should eq("foo()") # ')' right after the join → no space
+  end
+
+  it "X deletes left of the caret without crossing the line start" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("hello\nworld")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 2)
+    vim_frame(ctx, vim, b, "v1", events: type("X"), time: 0.048)
+    b.text.should eq("hllo\nworld")
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 1})
+    vim_frame(ctx, vim, b, "v1", events: type("3X"), time: 0.064)
+    b.text.should eq("llo\nworld") # only one char left of col 1
+  end
+
+  it "C changes to the line end" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("hello world")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 6) # on "world"
+    vim_frame(ctx, vim, b, "v1", events: type("C"), time: 0.048)
+    vim.mode.insert?.should be_true
+    b.text.should eq("hello ")
+    vim_frame(ctx, vim, b, "v1", events: type("X"), time: 0.064)
+    b.text.should eq("hello X")
+  end
+
+  it "S clears the line and enters insert (cc)" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("one\ntwo\n")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 1)
+    vim_frame(ctx, vim, b, "v1", events: type("S"), time: 0.048)
+    vim.mode.insert?.should be_true
+    b.text.should eq("\ntwo\n")
+    vim_frame(ctx, vim, b, "v1", events: type("ab"), time: 0.064)
+    b.text.should eq("ab\ntwo\n")
+  end
+
+  it "Y yanks linewise and p pastes the line below" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("one\ntwo")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 1, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("Y"), time: 0.048)
+    b.text.should eq("one\ntwo") # yank does not change the buffer
+    vim_frame(ctx, vim, b, "v1", events: type("p"), time: 0.064)
+    b.text.should eq("one\ntwo\ntwo")
+  end
+
+  it "U redoes what u undid" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("abc")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    vim_frame(ctx, vim, b, "v1", events: type("x"), time: 0.048)
+    b.text.should eq("bc")
+    vim_frame(ctx, vim, b, "v1", events: type("u"), time: 0.064)
+    b.text.should eq("abc")
+    vim_frame(ctx, vim, b, "v1", events: type("U"), time: 0.08)
+    b.text.should eq("bc")
+  end
+
+  it "W/E/B are WORD motions (blank-delimited)" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("foo.bar baz")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("E"), time: 0.048)
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 6}) # 'r'
+    vim_frame(ctx, vim, b, "v1", events: type("W"), time: 0.064)
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 8}) # 'b' of "baz"
+    vim_frame(ctx, vim, b, "v1", events: type("B"), time: 0.08)
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 0}) # whole WORD back
+  end
+
+  it "dW deletes a whole WORD" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("foo.bar baz")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("dW"), time: 0.048)
+    b.text.should eq("baz") # the WORD plus the blank after it
+  end
+
+  it "H and L jump to the visible top and bottom" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("a\nb\nc\nd\ne")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 2, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("H"), time: 0.048)
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({0, 0})
+    vim_frame(ctx, vim, b, "v1", events: type("L"), time: 0.064)
+    Kodkod::CodeEditor.cursor(ctx, b, "v1").should eq({4, 0})
+  end
+
+  it "W in visual mode extends over punctuation" do
+    ctx = Egui::Context.new
+    vim = Kodkod::VimMode.new
+    b = Kodkod::EditorBuffer.new("foo.bar baz")
+    Kodkod::CodeEditor.request_focus(ctx, "v1")
+    vim_frame(ctx, vim, b, "v1")
+    vim_frame(ctx, vim, b, "v1", time: 0.032)
+    Kodkod::CodeEditor.set_cursor(ctx, b, "v1", 0, 0)
+    vim_frame(ctx, vim, b, "v1", events: type("v"), time: 0.048)
+    vim_frame(ctx, vim, b, "v1", events: type("W"), time: 0.056)
+    vim.mode.visual?.should be_true
+    vim_frame(ctx, vim, b, "v1", events: type("d"), time: 0.064)
+    b.text.should eq("az") # "foo.bar b" died, inclusive of the caret
   end
 end

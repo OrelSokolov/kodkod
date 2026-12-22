@@ -1,4 +1,4 @@
-# kodkod voice — the Voice page (root/voice), EXML edition: the page
+# kodkod voice — the Voice page (main/voice), EXML edition: the page
 # STRUCTURE lives in assets/voice.exml (the heading, the record
 # section, the queue header, a <repeat> over the recordings); this
 # class owns everything the markup can't express. That is the exml
@@ -78,7 +78,7 @@ module Kodkod
       @project = project
       lint_exml if @doc.reload_if_changed
       sync_store
-      if page = @doc.page("root/voice")
+      if page = @doc.page("main/voice")
         @renderer.render_each(page, ui, ui.ctx, @rt)
       end
     end

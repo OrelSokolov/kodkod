@@ -70,6 +70,8 @@ module Kodkod
     # the mono faces and falls back to a face that renders it
     # squeezed — three full stops keep the monospace advance.
     ELLIPSIS = "..."
+    # Review overlay: базовый salt для id виджетов комментариев.
+    REV_SALT = 0x2E7E_u64
 
     def initialize(@buffer : EditorBuffer, @focus_id : String? = nil,
                    @keyboard : Bool = true,
@@ -90,7 +92,10 @@ module Kodkod
                    # Ctrl+click; `link_lookup` says whether a word has
                    # indexed definitions (drives the Ctrl underlines).
                    @on_ctrl_click : (Int32 ->)? = nil,
-                   @link_lookup : (String -> Bool)? = nil)
+                   @link_lookup : (String -> Bool)? = nil,
+                   # Review overlay (см. src/review/overlay.cr): виджеты
+                   # комментариев ревью над кодом. nil — ревью выключен.
+                   @review : Kodkod::Review::Overlay? = nil)
     end
 
     # Global (ui-scope-independent) widget id — see the file header.
@@ -897,6 +902,14 @@ module Kodkod
         end
       end
 
+      # Review: полупрозрачные полосы областей комментариев — ПОД
+      # текстом, над выделением (см. Review::Overlay#paint_regions).
+      if (rev = @review)
+        rev.paint_regions(ui, Kodkod::Review::Overlay::Geom.new(
+          rect, inner, disp, v_off, line_h, rope, id.child(REV_SALT)),
+          painter, visuals)
+      end
+
       painter.paint_galley(inner.min - Egui::Vec2.new(h_off, v_off),
         galley, fonts, visuals.text_color, "monospace")
 
@@ -1098,6 +1111,13 @@ module Kodkod
           Egui::Pos2.new(thumb_x.call(h_off), track.top + 1.0),
           Egui::Vec2.new({thumb_w - 2.0, 4.0}.max, HBAR_H - 2.0)), 3.0,
           visuals.button_weak, visuals.button_stroke, 1.0)
+      end
+
+      # Review: виджеты комментариев — НАД текстом, после скроллбаров
+      # (их взаимодействие перекрывает редактор, как у скроллбаров).
+      if (rev = @review)
+        rev.render(ui, Kodkod::Review::Overlay::Geom.new(
+          rect, inner, disp, v_off, line_h, rope, id.child(REV_SALT)))
       end
 
       memory.data.set_vec2(scroll_id, Egui::Vec2.new(h_off, v_off))
@@ -1552,10 +1572,11 @@ class Egui::Ui
                   hide_blocks : Bool = false,
                   on_context_menu : (Egui::Ui ->)? = nil,
                   on_ctrl_click : (Int32 ->)? = nil,
-                  link_lookup : (String -> Bool)? = nil) : Egui::Response
+                  link_lookup : (String -> Bool)? = nil,
+                  review : Kodkod::Review::Overlay? = nil) : Egui::Response
     add(Kodkod::CodeEditor.new(buffer, focus_id, keyboard,
       escape_clears_focus, tab, rows, cursor_style, cursor_blinks,
       cursor_line, syntax_highlight, hide_annotations, hide_blocks,
-      on_context_menu, on_ctrl_click, link_lookup))
+      on_context_menu, on_ctrl_click, link_lookup, review))
   end
 end

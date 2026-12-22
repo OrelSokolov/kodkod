@@ -245,7 +245,11 @@ module Kodkod
     def ui(ui : Egui::Ui, root : String, active : String? = nil,
            cursor : String? = nil, show_hidden : Bool = false,
            chevrons : Bool = true, on_cursor : (String ->)? = nil,
+           reveal : String? = nil, filter : ((String, Bool) -> Bool)? = nil,
+           badge : (String -> String)? = nil,
            &on_activate : String ->) : Nil
+      @filter = filter
+      @badge = badge
       memory = ui.ctx.memory
       # The fs-event doorbell, re-anchored every frame: fswatch
       # invalidations land BETWEEN frames (the shard's observation
@@ -277,6 +281,21 @@ module Kodkod
         expand_to(memory, base, root, path)
       end
       memory.data.set_string(active_id, active || "")
+      # Folder reveal (quick open's folder pick): one-shot on CHANGE,
+      # exactly like `active` — expand the ancestor chain AND the
+      # folder itself ("go to the folder" means seeing its children)
+      # so the walk renders the row this frame, then scroll to it.
+      @reveal_path = reveal
+      reveal_id = base.child(Egui::Id.from("last_reveal").value)
+      memory.use_id(reveal_id) # survive end-frame pruning
+      @folder_reveal = false
+      if (path = reveal) && path != memory.data.get_string(reveal_id)
+        @folder_reveal = true
+        expand_to(memory, base, root, path)
+        memory.data.set_bool(base.child(Egui::Id.from(path).value), true) \
+          if File.directory?(path)
+      end
+      memory.data.set_string(reveal_id, reveal || "")
       # The tree scrolls in its OWN area (a stable id under `base`) so
       # the cursor row's rect, recorded during the walk, can be
       # brought into view afterwards (see scroll_rect_into_view).
@@ -287,6 +306,7 @@ module Kodkod
       @cursor_index = nil
       @cursor_rect = nil
       @active_rect = nil
+      @reveal_rect = nil
       scroll_id = base.child(Egui::Id.from("scroll").value)
       viewport = Egui::ScrollArea.new(id: scroll_id).show(ui) do |inner|
         # Flush rows: zero the layout's item_spacing.y for the walk so
@@ -300,8 +320,13 @@ module Kodkod
             # The root's dir-ness is the ONE stat the tree pays per
             # frame (the workspace folder may vanish out from under
             # the app); every row below carries its Entry's flag.
-            walk(inner, memory, base, root, File.directory?(root), 0,
-              active, cursor, show_hidden, chevrons)
+            # The root row follows the filter too: a root outside the
+            # filter set renders nothing at all.
+            root_dir = File.directory?(root)
+            if filter.nil? || filter.not_nil!.call(root, root_dir)
+              walk(inner, memory, base, root, root_dir, 0,
+                active, cursor, show_hidden, chevrons)
+            end
           end
         ensure
           inner.style.spacing.item_spacing = old_is
@@ -320,6 +345,9 @@ module Kodkod
       end
       memory.data.set_string(cursor_cell, cursor || "")
       if @reveal && (rect = @active_rect)
+        scroll_rect_into_view(ui.ctx, memory, scroll_id, viewport, rect)
+      end
+      if @folder_reveal && (rect = @reveal_rect)
         scroll_rect_into_view(ui.ctx, memory, scroll_id, viewport, rect)
       end
       navigate(ui.ctx, memory, cursor)
@@ -487,6 +515,13 @@ module Kodkod
         listing.entries.each do |e|
           next if !show_hidden && e.name.starts_with?('.')
           child = File.join(path, e.name)
+          # The filter drops rows wholesale: files failing it and
+          # directories failing it (no matching descendant, by the
+          # caller's convention) never render — the tree shows only
+          # the filtered subtree.
+          if (f = @filter) && !f.call(child, e.dir)
+            next
+          end
           walk(ui, memory, base, child, e.dir, depth + 1, active, cursor,
             show_hidden, chevrons)
         end
@@ -552,6 +587,7 @@ module Kodkod
         @cursor_index = @rows.size - 1
       end
       @active_rect = row_rect if active
+      @reveal_rect = row_rect if @reveal_path == path
 
       if response.clicked?
         # A click moves the keyboard cursor onto the row (through the
@@ -602,6 +638,16 @@ module Kodkod
 
       ui.painter.text(Egui::Pos2.new(x, row_rect.center.y),
         File.basename(path), style.font_size, fg, family: style.font_family)
+
+      # The optional badge (filter's companion: e.g. a review-comment
+      # count next to a file row): dim, right-aligned at the row's edge.
+      if !dir && (b = @badge) && !(text = b.call(path)).empty?
+        fonts = ui.ctx.fonts_for(style.font_family)
+        w = fonts.measure(text, style.font_size).x
+        ui.painter.text(Egui::Pos2.new(row_rect.right - w - 4.0,
+          row_rect.center.y), text, style.font_size,
+          v.fade_color(fg, 0.5), family: style.font_family)
+      end
     end
 
     # The click/Enter action in one place: touch the row (the dim
@@ -643,12 +689,22 @@ module Kodkod
 
     @on_activate : (String ->)?
     @on_cursor : (String ->)?
+    # This frame's optional row filter (path, is_dir -> visible?) and
+    # per-file badge text — set by `ui`, read by `walk`/`row`.
+    @filter : ((String, Bool) -> Bool)? = nil
+    @badge : (String -> String)? = nil
     @last_touched_id : Egui::Id?
     @last_touched : String = ""
     # This frame's active-row rect, for the reveal scroll; @reveal says
     # `active` changed since the previous frame.
     @active_rect : Egui::Rect?
     @reveal = false
+    # Folder reveal (the `reveal:` param): the revealed row's rect plus
+    # whether the reveal path CHANGED since the previous frame — the
+    # scroll fires on the change only, like the cursor's.
+    @reveal_path : String? = nil
+    @reveal_rect : Egui::Rect?
+    @folder_reveal = false
     # The visible rows of THIS frame's walk, in display order, plus
     # this frame's cursor row (index + rect) — what `navigate` walks
     # and `ui` scrolls into view on cursor moves.
@@ -671,9 +727,19 @@ class Egui::Ui
   # previous frame the tree REVEALS the file: its ancestor directories
   # are expanded and the row is scrolled into view — pass it as a
   # function of your tab bar and the explorer follows the editor with
-  # no extra wiring. `chevrons:` (default true) draws the ▸/▾ toggle
+  # no extra wiring. `reveal:` is a folder path to jump to (quick
+  # open's folder pick): when it changes the tree expands the
+  # chain down to the folder, opens it and scrolls it into view —
+  # pass it once and clear it after the call to re-fire on every
+  # pick. `chevrons:` (default true) draws the ▸/▾ toggle
   # arrows; false leaves the open/closed state to the
-  # folder icons alone.
+  # folder icons alone. `filter:` ((path, is_dir) -> Bool)
+  # restricts the rows: an entry renders only when the block
+  # accepts it — for a directory that means "may contain matching
+  # descendants" (the review sidebar passes the commented-file set
+  # plus its ancestor dirs from a DB query). `badge:`
+  # (file path -> String) paints a dim right-aligned count on
+  # matching file rows.
   #
   # The widget brings its own scroll area. The KEYBOARD CURSOR is app
   # state: pass it back in as `cursor:` (a row path, "" = never
@@ -689,8 +755,10 @@ class Egui::Ui
   def file_tree(id : String, root : String, active : String? = nil,
                 cursor : String? = nil, show_hidden : Bool = false,
                 chevrons : Bool = true, on_cursor : (String ->)? = nil,
+                reveal : String? = nil, filter : ((String, Bool) -> Bool)? = nil,
+                badge : (String -> String)? = nil,
                 &on_activate : String ->) : Nil
     Kodkod::FileTree.new(id).ui(self, root, active, cursor, show_hidden,
-      chevrons, on_cursor, &on_activate)
+      chevrons, on_cursor, reveal, filter, badge, &on_activate)
   end
 end

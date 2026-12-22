@@ -1,12 +1,36 @@
 version: 2.0
 shards:
+  action_view_cr:
+    git: https://github.com/orelsokolov/action_view.cr.git
+    version: 0.1.25
+
+  active_record_cr:
+    path: ../active_record.cr
+    version: 0.1.27
+
+  active_support_cr:
+    git: https://github.com/orelsokolov/active_support.cr.git
+    version: 0.1.13
+
+  attr_reader_cr:
+    git: https://github.com/orelsokolov/attr_reader.cr.git
+    version: 0.1.0
+
   brotli:
     git: https://github.com/orelsokolov/brotli.cr.git
     version: 0.3.0
 
+  db:
+    git: https://github.com/crystal-lang/crystal-db.git
+    version: 0.15.0
+
   egui-cr:
     git: https://github.com/orelsokolov/egui.cr.git
-    version: 0.5.2+git.commit.dd7c40790c5f469af73e2e4fa7590af30177f76d
+    version: 0.5.2+git.commit.4bb43112dcf2a8561f6a4a52ce56b45bad7dc2f1
+
+  erb_cr:
+    git: https://github.com/orelsokolov/erb.cr.git
+    version: 0.1.6
 
   freetype-cr:
     git: https://github.com/orelsokolov/freetype.cr.git
@@ -24,6 +48,10 @@ shards:
     git: https://github.com/orelsokolov/highlight.cr.git
     version: 0.1.2
 
+  images-decode:
+    git: https://github.com/orelsokolov/images.cr.git
+    version: 0.2.0+git.commit.a2cf42852bf65d70d6a23096afcba9619210cb10
+
   lottie:
     git: https://github.com/orelsokolov/lottie.cr.git
     version: 1.0.0
@@ -34,9 +62,21 @@ shards:
 
   minaudio:
     git: https://github.com/orelsokolov/minaudio.cr.git
-    version: 0.3.0
+    version: 0.3.1
 
   nanosvg:
     git: https://github.com/orelsokolov/nanosvg.cr.git
     version: 1.1.0
+
+  pg:
+    git: https://github.com/will/crystal-pg.git
+    version: 0.32.0
+
+  redis:
+    git: https://github.com/jgaskins/redis.git
+    version: 0.17.0
+
+  sqlite3:
+    git: https://github.com/crystal-lang/crystal-sqlite3.git
+    version: 0.24.0
 

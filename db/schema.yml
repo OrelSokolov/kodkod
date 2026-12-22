@@ -1,0 +1,55 @@
+---
+review_comments:
+  columns:
+  - name: id
+    type: int4
+    nullable: "NO"
+    default:
+  - name: file_path
+    type: varchar
+    nullable: "NO"
+    default:
+  - name: file_hash
+    type: varchar
+    nullable: "NO"
+    default: ''''''
+  - name: line_start
+    type: int4
+    nullable: "NO"
+    default: "0"
+  - name: line_end
+    type: int4
+    nullable: "NO"
+    default: "0"
+  - name: anchor_text
+    type: text
+    nullable: "NO"
+    default: ''''''
+  - name: body
+    type: text
+    nullable: "NO"
+    default: ''''''
+  - name: outdated
+    type: bool
+    nullable: "NO"
+    default: "0"
+  - name: created_at
+    type: timestamp
+    nullable: "NO"
+    default:
+  - name: updated_at
+    type: timestamp
+    nullable: "NO"
+    default:
+  indexes:
+  - name: index_review_comments_on_file_path
+    columns:
+    - file_path
+    unique: false
+    where:
+schema_migrations:
+  columns:
+  - name: version
+    type: varchar
+    nullable: "NO"
+    default:

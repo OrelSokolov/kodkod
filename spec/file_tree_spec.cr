@@ -146,6 +146,33 @@ describe Kodkod::FileTree do
     end
   end
 
+  it "filters rows through filter: and paints the badge: text" do
+    ctx = Egui::Context.new
+    with_temp_dir do |dir|
+      File.touch(File.join(dir, "a.cr"))
+      File.touch(File.join(dir, "b.txt"))
+      Dir.mkdir(File.join(dir, "sub"))
+      keep = File.join(dir, "a.cr")
+      ctx.begin_frame(Egui::RawInput.new(
+        Egui::Rect.from_min_size(Egui::Pos2.zero,
+          Egui::Vec2.new(300.0, 600.0))))
+      ctx.central_panel do |ui|
+        ui.file_tree("x", dir,
+          filter: ->(path : String, is_dir : Bool) {
+            is_dir ? path == dir : path == keep
+          },
+          badge: ->(path : String) { path == keep ? "7" : "" }) { |_p| }
+      end
+      ctx.end_frame
+      texts = ctx.painter.commands.select(Egui::TextCmd).map(&.text.to_s)
+      texts.should contain("a.cr")
+      texts.should contain("7") # бейдж у оставленного файла
+      texts.should_not contain("b.txt")
+      # Папка без подходящих потомков отфильтрована вместе с файлом.
+      texts.should_not contain("sub")
+    end
+  end
+
   it "renders a frame with an expanded root without raising" do
     ctx = Egui::Context.new
     with_temp_dir do |dir|
@@ -280,6 +307,48 @@ describe Kodkod::FileTree do
       # scrolling is not fought.
       ctx.memory.data.set_vec2(scroll_id, Egui::Vec2.zero)
       frame.call(sel)
+      ctx.memory.data.get_vec2(scroll_id).y.should eq(0.0)
+    end
+  end
+
+  it "reveals a folder: opens the chain and the folder, scrolls, once" do
+    ctx = Egui::Context.new
+    with_temp_dir do |dir|
+      # Many sibling folders push the target's row off-screen in the
+      # short window below; the target itself carries a child so its
+      # opening is visible.
+      30.times { |i| Dir.mkdir(File.join(dir, "d%02d" % i)) }
+      target = File.join(dir, "d29")
+      File.touch(File.join(target, "x.cr"))
+      base = Egui::Id.from("kodkod/file_tree/x")
+      target_id = base.child(Egui::Id.from(target).value)
+      scroll_id = base.child(Egui::Id.from("scroll").value)
+
+      # A short window: the target row is off-screen at offset 0.
+      raw = Egui::RawInput.new(Egui::Rect.from_min_size(Egui::Pos2.zero,
+        Egui::Vec2.new(300.0, 120.0)))
+      frame = ->(reveal : String?) do
+        ctx.begin_frame(raw)
+        ctx.central_panel do |ui|
+          ui.file_tree("x", dir, reveal: reveal) { |_p| }
+        end
+        ctx.end_frame
+      end
+
+      frame.call(nil) # register rows; nothing expanded, nothing scrolled
+      ctx.memory.data.get_bool(target_id, false).should be_false
+      ctx.memory.data.get_vec2(scroll_id).y.should eq(0.0)
+
+      # A NEW reveal path: the folder OPENS (its child renders) and its
+      # row scrolls into view.
+      frame.call(target)
+      ctx.memory.data.get_bool(target_id, false).should be_true
+      ctx.memory.data.get_vec2(scroll_id).y.should be > 0.0
+
+      # Same reveal next frame: no re-reveal — the user's own
+      # scrolling is not fought.
+      ctx.memory.data.set_vec2(scroll_id, Egui::Vec2.zero)
+      frame.call(target)
       ctx.memory.data.get_vec2(scroll_id).y.should eq(0.0)
     end
   end

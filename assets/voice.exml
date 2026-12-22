@@ -5,7 +5,7 @@
        dim_label/voice_card/scroll are custom elements rendered by the
        page's renderer. Edit while the app runs — it hot-reloads. -->
 
-  <page id="root/voice" title="{title}">
+  <page id="main/voice" title="{title}">
     <scroll>
       <heading text="{title}"/>
       <model_section/>

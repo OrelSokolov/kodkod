@@ -1,0 +1,9 @@
+<column>
+  <label text="{empty}" if="is_empty"/>
+  <repeat for="c" in="review_comments" key="key">
+    <review_card badge="{c.badge}" outdated="{c.outdated}" body="{c.body}"
+                 code="{c.code}" start="{c.start}" lang="{c.lang}"
+                 outdated_text="{outdated_text}" path="{c.path}"
+                 line="{c.line}" on_click="review_open"/>
+  </repeat>
+</column>

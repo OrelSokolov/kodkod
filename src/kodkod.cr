@@ -107,7 +107,7 @@ pick_monospace
 
 app = KodkodApp.new(files, dir, theme)
 if (route = cli[:route])
-  app.ctx.router.navigate(route)
+  app.ctx.router.route_to(route, internal: true)
 end
 Egui::Driver::Sokol.run(app,
   title: "kodkod", width: 1200, height: 800,

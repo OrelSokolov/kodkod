@@ -63,6 +63,28 @@ describe Kodkod::EditorBuffer do
     spans2[1].map(&.text).join.should eq("# def foo\nend\n")
   end
 
+  it "opens big buffers async, freezes mid-burst, recomputes once typing pauses" do
+    # Over HIGHLIGHT_ASYNC_MIN: OPENING does no sync whole-file tokenize —
+    # the job goes straight to the pool (token_spans stays nil until it
+    # lands). An edit mid-burst spawns NO job — the token set stays
+    # frozen (the text is unfinished anyway); one recompute runs after
+    # the HIGHLIGHT_DEBOUNCE pause and lands the fresh tokens.
+    code = ("def foo(a : Int32) : Nil\n  1\nend\n" * 200)
+    b = Kodkod::EditorBuffer.new(code, lang: "crystal")
+    b.token_spans.should be_nil # open: async, not blocked on tokenize
+    b.wait_hl
+    before = b.token_spans.not_nil!
+    before[1].map(&.text).join.should eq(code)
+    b.apply(0, "# ", 0)
+    stale = b.token_spans.not_nil! # mid-burst: frozen, nothing spawned
+    stale[1].map(&.text).join.should eq(before[1].map(&.text).join)
+    sleep Kodkod::EditorBuffer::HIGHLIGHT_DEBOUNCE + 0.05.seconds
+    b.token_spans.not_nil! # idle → the one job for the whole burst
+    b.wait_hl
+    fresh = b.token_spans.not_nil!
+    fresh[1].map(&.text).join.should eq("# " + code)
+  end
+
   it "returns no spans for unknown languages" do
     b = Kodkod::EditorBuffer.new("hello", lang: "no-such-lang")
     # The registry has no entry — token_spans must degrade to nil
