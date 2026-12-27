@@ -26,7 +26,7 @@ end
 # sqlite3_bind_text destructor: SQLITE_TRANSIENT (make a private
 # copy — a Pointer constant, so it lives outside the lib: lib
 # constants must be literals).
-SQLITE_TRANSIENT = Pointer(Void).new(-1)
+SQLITE_TRANSIENT = Pointer(Void).new(UInt64::MAX)
 
 module Kodkod
   module Voice

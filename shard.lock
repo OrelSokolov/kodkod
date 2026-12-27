@@ -10,7 +10,7 @@ shards:
 
   active_support_cr:
     git: https://github.com/orelsokolov/active_support.cr.git
-    version: 0.1.15
+    version: 0.1.16
 
   attr_reader_cr:
     git: https://github.com/orelsokolov/attr_reader.cr.git
@@ -26,7 +26,7 @@ shards:
 
   egui-cr:
     git: https://github.com/orelsokolov/egui.cr.git
-    version: 0.5.2+git.commit.4bb43112dcf2a8561f6a4a52ce56b45bad7dc2f1
+    version: 0.5.2+git.commit.112aecbda600f62e0a737090e4d0373cc4b678c9
 
   erb_cr:
     git: https://github.com/orelsokolov/erb.cr.git
@@ -62,7 +62,7 @@ shards:
 
   minaudio:
     git: https://github.com/orelsokolov/minaudio.cr.git
-    version: 0.3.1
+    version: 0.3.2
 
   nanosvg:
     git: https://github.com/orelsokolov/nanosvg.cr.git
@@ -79,4 +79,8 @@ shards:
   sqlite3:
     git: https://github.com/crystal-lang/crystal-sqlite3.git
     version: 0.24.0
+
+  step:
+    git: https://github.com/orelsokolov/step.cr.git
+    version: 0.1.0+git.commit.bac50152590752fde91fc7ab3563c04ade541283
 
