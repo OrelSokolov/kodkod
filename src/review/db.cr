@@ -23,11 +23,14 @@ module Kodkod
       # достаточно положить в папку — руками ничего не регистрировать.
       MIGRATIONS = build_migrations
 
+      # Листинг — через `run`-скрипт (scripts/list_migrations.cr), не через
+      # shell-`ls`: сборка не должна зависеть от shell хоста (на Windows
+      # ls нет); ведущая точка — путь относительно этого файла.
       private def self.build_migrations : Array(ActiveRecord::Migration)
         list = [] of ActiveRecord::Migration
         {% begin %}
           {% versions = [] of Nil %}
-          {% for file in `ls #{__DIR__}/../../db/migrate`.lines %}
+          {% for file in run("./../../scripts/list_migrations.cr").lines %}
             {% raise "db/migrate/#{file}: ожидался файл NNNNNNNNNNNNNNN_name.cr" unless file.ends_with?(".cr") %}
             {% parts = file.split(".")[0].split("_") %}
             {% raise "db/migrate/#{file}: имя файла должно быть NNNNNNNNNNNNNNN_name" unless parts.size > 1 %}
