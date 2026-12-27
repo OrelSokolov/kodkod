@@ -71,16 +71,52 @@ module Kodkod
         # CODE — the project indexer then honestly found a "def end"
         # definition inside a literal (see SymbolExtractor's token
         # validation).
-        percent_lits = ['(', '[', '{', '<', '/', '|', '%', '-'].flat_map do |open|
-          close = {'(' => ')', '[' => ']', '{' => '}', '<' => '>'}[open]? || open
-          [{"%[qQiIwWx]?\\#{open}", close, "string"},
-           {"%r\\#{open}", close, "regexp"}].map do |begin_p, close_p, scope|
+        #
+        # The prefix (`%q`, `%W`, `%r`…) only opens the scope; the
+        # delimiter after it starts the literal's own bracket group,
+        # whose closer ends the literal together with it (ends_parent).
+        # Bracketing delimiters nest in crystal (`%(a (b) c)` is ONE
+        # literal) and may be escaped: a bare `\)` end closed the
+        # literal on the first inner `)` — the `)` of `stock_icon(small)`
+        # inside `#{...}` — and every line below alternated string/code.
+        # The inner group is a mode: `self` recurses for deeper nesting
+        # and the interpolating forms (%(...), %Q, %W, %I, %r) keep
+        # `#{}` as code, like the quoted strings; %q/%w/%i do not
+        # interpolate, same-char delimiters (`%|...|`) do not nest.
+        # Three root modes rather than one per delimiter: every root
+        # begin is a branch the matcher tests at each position.
+        closers = {'(' => ')', '[' => ']', '{' => '}', '<' => '>'}
+        delimiters = "(\\[{</|%-"
+        # {begin, scope, interpolates?}
+        percent_lits = [
+          { "%[qwi](?=[#{delimiters}])", "string", false },
+          { "%[QWI]?(?=[#{delimiters}])", "string", true },
+          { "%r(?=[#{delimiters}])", "regexp", true },
+        ].map do |begin_p, scope, interp|
+          code = [escape] of Highlight::Mode
+          code << subst if interp
+          bodies = ['(', '[', '{', '<', '/', '|', '%', '-'].map do |open|
+            close = closers[open]? || open
+            inner = code.dup
+            unless close == open
+              inner << Highlight::Mode.new.apply(
+                relevance: 0,
+                begin: Regex.new("\\#{open}"),
+                end: Regex.new("\\#{close}"),
+                exclude_begin: true,
+                exclude_end: true,
+                contains: code + [Highlight::Mode.self_marker] of Highlight::Mode
+              )
+            end
             Highlight::Mode.new.apply(
-              scope: scope,
-              begin: Regex.new(begin_p),
-              end: Regex.new("\\#{close_p}")
+              relevance: 0,
+              begin: Regex.new("\\#{open}"),
+              end: Regex.new("\\#{close}"),
+              ends_parent: true,
+              contains: inner
             )
           end
+          Highlight::Mode.new.apply(scope: scope, begin: Regex.new(begin_p), contains: bodies)
         end
 
         # --- Ruby-grammar scope shapes (ruby.cr in the shard) ---

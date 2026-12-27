@@ -251,6 +251,32 @@ describe "Crystal %-literals" do
         .should be_true
     {% end %}
   end
+
+  it "keeps the literal open through nested brackets and interpolation" do
+    # The user-facing symptom: `%(W/"…-#{x || y(small)}")` closed on
+    # the `)` of `y(small)` and every line below alternated between
+    # string and code. Bracketing delimiters nest (`%(a (b) c)`), the
+    # close may be escaped; only %(...)/%Q/%W/%I/%r interpolate.
+    code = "etag = %(W/\"account-logo-\#{blob.try(&.key) || stock_icon(small)}\")\n" \
+           "response.headers[\"ETag\"] = etag\n" \
+           "x = %(a (b (c) d) \\) e)\n" \
+           "y = %q(\#{plain} (still string))\n" \
+           "z = 1\n"
+    toks = Kodkod::Syntax.highlight(code, "crystal").not_nil!
+    tokens_join(toks).should eq(code)
+    # the literal ends at its own `)`, the call inside #{} stays code
+    token_with(toks, "\")").not_nil!.scope.should eq("string")
+    toks.find { |t| t.text.includes?("stock_icon(small)") }.not_nil!.scope.should eq("subst")
+    # the lines below are code again, with their strings as strings
+    token_with(toks, "\"ETag\"").not_nil!.scope.should eq("string")
+    token_with(toks, "1").not_nil!.scope.should eq("number")
+    # nested and escaped brackets: all of it up to the closing `)` is string
+    # (the escaped `\)` is the escape scope, same as inside a quoted string)
+    toks.select { |t| t.scope.in?("string", "char.escape") }.map(&.text).join
+      .should contain("%(a (b (c) d) \\) e)")
+    # %q does not interpolate
+    toks.any? { |t| t.scope == "string" && t.text.includes?("\#{plain}") }.should be_true
+  end
 end
 
 describe "Crystal block params vs bitwise OR" do
