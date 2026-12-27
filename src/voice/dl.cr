@@ -8,12 +8,16 @@
 # next to kodkod), the repo's ext/ (dev builds), then the bare soname
 # through the system loader (LD_LIBRARY_PATH / default paths).
 #
-# Windows has no dlfcn: LoadLibraryA/GetProcAddress carry the same
-# contract (the voice libs are plain cdecl DLLs).
+# Windows has no dlfcn: LoadLibraryExW/GetProcAddress carry the same
+# contract (the voice libs are plain cdecl DLLs). The W entry point is
+# mandatory: the A one takes an ANSI path, and a UTF-8 profile dir
+# (C:\Users\<non-ascii>\...) under a legacy code page resolves to
+# nothing — both for explicit paths and for the bare-soname search,
+# whose "application directory" is derived through the ANSI API too.
 
 {% if flag?(:windows) %}
   lib LibDl
-    fun load_library = LoadLibraryA(file_name : UInt8*) : Void*
+    fun load_library = LoadLibraryExW(file_name : UInt16*, h_file : Void*, flags : UInt32) : Void*
     fun get_proc_address = GetProcAddress(h_module : Void*, proc_name : UInt8*) : Void*
   end
 {% else %}
@@ -69,7 +73,7 @@ module Kodkod
 
       private def self.raw_open(path : String) : Void*?
         {% if flag?(:windows) %}
-          handle = LibDl.load_library(path.to_unsafe)
+          handle = LibDl.load_library(Crystal::System.to_wstr(path), nil, 0_u32)
           handle.null? ? nil : handle
         {% else %}
           LibDl.dlerror # clear the sticky error
