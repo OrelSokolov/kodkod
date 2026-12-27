@@ -59,8 +59,7 @@ binaries:
       # build (dlopen/LoadLibraryW) and refuses to install without it. The
       # review DB over SQLite crashed the startup when it was missing.
       # Windows is deliberately absent: sqlite3.dll is not a system library
-      # there — crystal's copy_dlls drops it next to the exe at build time
-      # and carat ships it automatically.
+      # there — it is declared under ship as a REQUIREMENT instead (below).
       system:
         linux:  [libsqlite3.so.0]
         darwin: [libsqlite3.dylib]
@@ -69,11 +68,14 @@ binaries:
       # Voice::Dl already looks in the executable's directory first).
       # The mic-capture shim is built by the prebuild above. The STT engine
       # is optional — build:rec copies it best-effort — so it is a glob:
-      # absent is fine, present is shipped.
+      # absent is fine, present is shipped. sqlite3.dll is a bare NAME =
+      # requirement: crystal's copy_dlls must produce it next to the exe at
+      # build time (or a release archive must carry it); carat verifies this
+      # before placing anything and refuses the install otherwise.
       ship:
         linux:   [ext/libkodkod_rec.so, ext/*gigastt_ffi*]
         darwin:  [ext/libkodkod_rec.so, ext/*gigastt_ffi*]
-        windows: [ext/kodkod_rec.dll, ext/*gigastt_ffi*]
+        windows: [ext/kodkod_rec.dll, sqlite3.dll, ext/*gigastt_ffi*]
     launchers:
       menu: true       # app menu entry (.desktop / Start Menu / ~/Applications)
       desktop: true    # desktop shortcut, in addition to menu
