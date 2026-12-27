@@ -6,11 +6,11 @@ shards:
 
   active_record_cr:
     git: https://github.com/orelsokolov/active_record.cr.git
-    version: 0.1.27
+    version: 0.1.30
 
   active_support_cr:
     git: https://github.com/orelsokolov/active_support.cr.git
-    version: 0.1.13
+    version: 0.1.15
 
   attr_reader_cr:
     git: https://github.com/orelsokolov/attr_reader.cr.git
@@ -30,7 +30,7 @@ shards:
 
   erb_cr:
     git: https://github.com/orelsokolov/erb.cr.git
-    version: 0.1.6
+    version: 0.1.7
 
   freetype-cr:
     git: https://github.com/orelsokolov/freetype.cr.git

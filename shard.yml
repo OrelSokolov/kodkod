@@ -29,7 +29,7 @@ dependencies:
   # Review comments: ActiveRecord-модели поверх SQLite.
   active_record_cr:
     github: OrelSokolov/active_record.cr
-    version: 0.1.27
+    version: 0.1.30
 
 license: MIT
 
