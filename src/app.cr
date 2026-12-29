@@ -733,7 +733,10 @@ class KodkodApp < Egui::App
               if ui.button(t("status.prev")).clicked?
                 find_next(backward: true)
               end
-              if ui.button("✕").clicked?
+              # × (U+00D7), not ✕ (U+2715): the mono face every
+              # platform picks ships the multiplication sign; ✕ lives
+              # only in the fallback chain's symbol faces.
+              if ui.button("×").clicked?
                 @search_open = false
               end
             end

@@ -22,7 +22,7 @@ Apply inside the egui-cr checkout:
 diff --git a/src/egui/containers/page.cr b/src/egui/containers/page.cr
 --- a/src/egui/containers/page.cr
 +++ b/src/egui/containers/page.cr
-@@ -104,6 +104,15 @@
+@@ -123,6 +123,15 @@
          Vec2.new(rect.width, rect.height - header_h))
        painter.clip = rect
        painter.layer = Order::Background
@@ -35,10 +35,10 @@ diff --git a/src/egui/containers/page.cr b/src/egui/containers/page.cr
 +      # unaffected. The claim is per-frame state, reset every
 +      # begin_frame; Context#page resets it below the page afterwards.
 +      ctx.claim_available_rect(content)
-       ui = Ui.new(ctx, Id.from("page/#{id}"),
-         content.shrink(pad.x), Layout.top_down)
+       ui = ctx.ui_pool.get
+       ui.reset(ctx, pid, content.shrink(pad.x), Layout.top_down)
        ui.clip = content
-@@ -132,5 +141,13 @@
+@@ -169,5 +178,13 @@
          Pos2.new(@available_rect.min.x, rect.bottom), @available_rect.max)
        rect
      end

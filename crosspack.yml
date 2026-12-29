@@ -98,7 +98,11 @@ build:
         - rake artifacts:windows
       artifacts:
         from: build/bin
-        include: ["kodkod.exe"]
+        # kodkod.exe alone cannot start: the load-time DLLs (freetype,
+        # sqlite3) and the dlopen'd mic-capture shim ride along — the
+        # Rakefile's copy_windows_runtime_dlls puts them into build/bin,
+        # the MSI payload (package.payload) installs them next to the exe.
+        include: ["kodkod.exe", "freetype.dll", "sqlite3.dll", "kodkod_rec.dll"]
         to: [windows-11]
 
     - id: macos
@@ -128,6 +132,17 @@ package:
     kodkod:
       "*": kodkod
       windows: kodkod.exe
+    # Windows-only riders (build/bin copies from the Rakefile's
+    # copy_windows_runtime_dlls): freetype + sqlite3 are load-time
+    # imports of kodkod.exe — without them the installed app cannot
+    # even start; kodkod_rec.dll is the dlopen'd mic-capture shim.
+    # Selectors skip these entries on linux/macOS targets.
+    freetype.dll:
+      windows: freetype.dll
+    sqlite3.dll:
+      windows: sqlite3.dll
+    kodkod_rec.dll:
+      windows: kodkod_rec.dll
 
   executables: [kodkod]
 
@@ -231,4 +246,23 @@ deps:
       arch: { "*": [libxrender] }
       opensuse: { "*": [libXrender1] }
       macos: none
+      windows: none
+
+  sqlite:
+    # The review DB (active_record_cr → sqlite3 shard) load-links
+    # libsqlite3. macOS ships /usr/lib/libsqlite3.dylib as part of the
+    # OS; Windows has no system sqlite — the MSI carries sqlite3.dll
+    # inside it (payload above), so there is no package dependency.
+    targets:
+      debian:
+        "*": [libsqlite3-0]
+      ubuntu:
+        "*": [libsqlite3-0]
+      fedora:
+        "*": [sqlite-libs]
+      arch:
+        "*": [sqlite]
+      opensuse:
+        "*": [sqlite3]
+      macos: system
       windows: none

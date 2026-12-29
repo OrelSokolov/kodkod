@@ -10,10 +10,13 @@
 /.kodkod_scroll
 
 # voice: built capture lib + copied ffi + generated miniaudio impl
+# sqlite3: fetched dll + def (build:sqlite3) + generated import lib
 /ext/*.o
 /ext/*.so
 /ext/*.a
 /ext/*.dll
 /ext/*.lib
+/ext/*.def
+/ext/*.exp
 /ext/*.dylib
 /ext/miniaudio_impl.c

@@ -89,10 +89,23 @@ SYSTEM_MONO = [
   "/Library/Fonts/JetBrainsMono-Regular.ttf",
 ]
 
+# Symbol/CJK fallback faces for the mono chain: from_system loads
+# EVERY loadable path (the first is the primary face, later ones are
+# per-codepoint fallbacks — see CrystalFonts#glyph_index), so
+# codepoints the mono face lacks — ✕ U+2715, the fullwidth ＋ U+FF0B
+# or CJK text from an opened FILE — render from a later face instead
+# of .notdef. macOS ships one universal face; Linux distros Noto.
+# Paths that don't exist are skipped by from_system, so the list is
+# best-effort per platform.
+MONO_FALLBACK = [
+  "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+  "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+]
+
 def pick_monospace : Nil
   candidates = [
     "#{EGUI_FONTS}/Hack-Regular.ttf", # upstream's terminal face
-  ] + SYSTEM_MONO
+  ] + SYSTEM_MONO + MONO_FALLBACK
 
   font = Egui::Driver::Sokol.fonts_from_system(candidates)
   if font

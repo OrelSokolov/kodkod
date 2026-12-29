@@ -42,7 +42,7 @@ assets:
 binaries:
   kodkod:
     main: src/kodkod.cr
-    prebuild: rake build:native build:rec
+    prebuild: rake build:native build:rec build:sqlite3
     link_flags:
       # explicit archive: must land ahead of the -l group for plain ld
       # (same reasoning as the Rakefile link_flags)
@@ -52,7 +52,7 @@ binaries:
                -framework Metal, -framework QuartzCore,
                -framework AVFoundation, -framework CoreMedia,
                -framework CoreVideo, -framework IOKit]
-      windows: [/LIBPATH:lib/egui-cr/lib]
+      windows: [/LIBPATH:lib/egui-cr/lib, /LIBPATH:ext]
     libs:
       # carat: dynamic libraries of the binary, two kinds.
       # system — must already exist on the host; carat probes it BEFORE the

@@ -81,6 +81,103 @@ task "build:rec" => [REC_SHARED] do
 end
 
 
+# --- vendored patches -------------------------------------------------
+#
+# The *.patch files at the repo root carry changes to shard checkouts
+# in lib/ that upstream does not have yet. lib/ is gitignored — a
+# fresh `shards install` (CI, a new clone) arrives WITHOUT them, so
+# every build/spec task first runs deps:patch. Idempotent: a patch
+# whose content is already in the checkout (applied earlier, or
+# upstreamed since) is detected with `git apply --reverse --check`
+# and skipped; one that no longer fits aborts loudly instead of
+# silently producing the unpatched behavior.
+#
+# git apply must run from the repo root with --directory=lib/<shard>:
+# inside the checkout subdirectory it silently ignores every target as
+# "outside the current directory" (exit 0, nothing applied), and an
+# ABSOLUTE --directory is rejected as an invalid path — the value has
+# to be repo-root-relative.
+PATCHES = {
+  "egui-page-header-claim.patch" => "lib/egui-cr",
+  "highlight-cr-perf.patch"      => "lib/highlight_cr",
+}
+
+desc "Apply the vendored lib/ patches (skips already-applied ones)"
+task "deps:patch" do
+  PATCHES.each do |patch, dir|
+    full = File.expand_path(patch, __dir__)
+    next unless File.exist?(full) # removed on purpose = upstreamed
+    abort "shards install first — #{dir} is missing" unless
+      File.directory?(File.expand_path(dir, __dir__))
+    # Probe stderr is silenced: on an unpatched checkout the reverse
+    # probe prints its own "patch does not apply" before the code
+    # decides anything — noise on every fresh install.
+    # --ignore-whitespace: a CRLF checkout (core.autocrlf on a Windows
+    # host) must not turn the trailing CR of every line into a context
+    # mismatch; the hunks' own text is what the probes are about.
+    next if system("git", "apply", "--reverse", "--check", "--ignore-whitespace",
+                   "--directory=#{dir}", full, chdir: __dir__,
+                   err: File::NULL)
+    if system("git", "apply", "--check", "--ignore-whitespace",
+              "--directory=#{dir}", full, chdir: __dir__, err: File::NULL)
+      system("git", "apply", "--ignore-whitespace", "--directory=#{dir}", full,
+             chdir: __dir__) or abort("git apply #{patch} failed")
+      puts "▶ applied #{patch} into #{dir}"
+    else
+      abort("#{patch} no longer fits the installed #{dir} — " \
+            "upstream moved; rebase the patch")
+    end
+  end
+end
+
+# Review DB: the sqlite3 shard load-links sqlite3 (lib_sqlite3.cr:
+# @[Link("sqlite3")], plus @[Link(dll: "sqlite3.dll")] on MSVC), but
+# nothing on a stock Windows box carries sqlite3.lib — the final
+# crystal build dies with "Cannot locate the .lib files" without it.
+# scripts/fetch_sqlite3.bat pulls the pinned prebuilt DLL + .def from
+# sqlite.org into ext/; lib.exe turns the .def into the import lib
+# (needs the MSVC env — hence the msvc() wrapper). Unix/macOS link the
+# system libsqlite3 and never run this.
+SQLITE3_DLL = File.join(EXT_DIR, "sqlite3.dll")
+SQLITE3_DEF = File.join(EXT_DIR, "sqlite3.def")
+SQLITE3_LIB = File.join(EXT_DIR, "sqlite3.lib")
+
+if WINDOWS
+  # One download yields both files (the zip carries sqlite3.dll and
+  # sqlite3.def together), so the fetch hangs on the .def and the .dll
+  # rides on it. Rake refuses a prerequisite that has neither a task
+  # nor a file on disk ("Don't know how to build task") — i.e. every
+  # fresh clone, which is what CI is.
+  file SQLITE3_DEF do
+    sh "scripts\\fetch_sqlite3.bat"
+  end
+  file SQLITE3_DLL => SQLITE3_DEF
+  file SQLITE3_LIB => [SQLITE3_DLL, SQLITE3_DEF] do
+    msvc("lib /nologo /def:ext\\sqlite3.def /machine:x64 /out:ext\\sqlite3.lib")
+  end
+end
+
+desc "Fetch sqlite3.dll + generate its import lib for the Windows link (no-op elsewhere)"
+task "build:sqlite3" => (WINDOWS ? [SQLITE3_DLL, SQLITE3_LIB] : [])
+
+# Load-time DLLs of the Windows binary, copied next to the exe so dev
+# runs and the build/bin artifacts are self-contained. freetype is
+# load-linked by egui-cr, but its @[Link] carries no dll: annotation,
+# so crystal's copy_dlls cannot see it (the egui-cr fetch script drops
+# the DLL into egui-cr's own bin/); sqlite3.dll is placed by copy_dlls
+# too (CRYSTAL_LIBRARY_PATH in build_app) — mirrored here from the
+# source of truth; kodkod_rec.dll is dlopen'd at runtime (Voice::Dl
+# looks in the executable's directory first).
+def copy_windows_runtime_dlls(dest)
+  {
+    File.join(EGUI_DIR, "bin", "freetype.dll") => "freetype.dll",
+    SQLITE3_DLL                                => "sqlite3.dll",
+    File.join(EXT_DIR, "kodkod_rec.dll")       => "kodkod_rec.dll"
+  }.each do |src, name|
+    FileUtils.cp(src, File.join(dest, name)) if File.exist?(src)
+  end
+end
+
 desc "Ensure the egui-cr native library exists (runs its build:native once)"
 task "build:native" do
   lib = File.join(EGUI_DIR, NATIVE_LIB)
@@ -93,6 +190,10 @@ end
 def link_flags
   libdir = File.join(EGUI_DIR, "lib")
   flag = WINDOWS ? "/LIBPATH:#{libdir}" : "-L#{libdir}"
+  # ext/: the fetched sqlite3 import lib (build:sqlite3). The MSVC
+  # loader searches the /LIBPATHs + LIB for <name>.lib — freetype.lib
+  # resolves via egui-cr's fetch into its lib/, sqlite3.lib needs this.
+  flag = "#{flag} /LIBPATH:#{EXT_DIR}" if WINDOWS
   if DARWIN
     ft_libs = %x{pkg-config --libs-only-L freetype2 2>/dev/null}.strip
     ft_libs = "-L/opt/homebrew/lib" if ft_libs.empty?
@@ -188,6 +289,10 @@ def build_artifacts
                            .find { |p| File.exist?(p) } : "bin/kodkod"
   src or abort("build produced no binary in bin/")
   FileUtils.cp(src, "build/bin/#{exe}")
+  # The exe alone cannot start: the load-time DLLs ride along in
+  # build/bin — the zip step packs build/bin/* and the MSI payload
+  # lists them (see crosspack.yml payload).
+  copy_windows_runtime_dlls("build/bin") if WINDOWS
 end
 
 namespace :artifacts do
@@ -209,19 +314,26 @@ end
 
 def build_app(opt_flags, label)
   FileUtils.mkdir_p("bin")
+  # crystal's copy_dlls resolves each @[Link(dll:)] (sqlite3.dll — see
+  # each_dll_path in the compiler's codegen/link.cr) against
+  # CRYSTAL_LIBRARY_PATH, the compiler dir and PATH; ext/ is none of
+  # them by default. Exporting it keeps the compiler from warning and
+  # drops sqlite3.dll next to bin/kodkod.exe for dev runs.
+  ENV["CRYSTAL_LIBRARY_PATH"] = EXT_DIR if WINDOWS
   puts "▶ crystal build kodkod (#{label})"
   cmd = "crystal build src/kodkod.cr -o bin/kodkod #{opt_flags}--link-flags \"#{link_flags}\""
   system(cmd) or abort("build failed")
+  copy_windows_runtime_dlls("bin") if WINDOWS
 end
 
 desc "Build bin/kodkod without --release (fast iteration; OPT=-O3 for optimized)"
-task "build:dev" => ["build:native", "build:rec"] do
+task "build:dev" => ["deps:patch", "build:native", "build:rec", "build:sqlite3"] do
   opt = ENV.fetch("OPT", "").strip
   build_app(opt.empty? ? "" : "#{opt} ", opt.empty? ? "dev" : "dev #{opt}")
 end
 
 desc "Build bin/kodkod with --release (shipped binary)"
-task "build:release" => ["build:native", "build:rec"] do
+task "build:release" => ["deps:patch", "build:native", "build:rec", "build:sqlite3"] do
   build_app("--release ", "release")
 end
 
@@ -231,7 +343,7 @@ task "db:migrate" do
 end
 
 desc "Run the spec suite (headless — no GPU needed). Passes the libpq -L flags active_record_cr needs (plain `crystal spec` lacks them on macOS)"
-task :spec do
+task :spec => ["deps:patch", "build:sqlite3"] do
   flags = ""
   if DARWIN
     pq = Dir["/opt/homebrew/opt/postgresql*/lib"].map { |d| "-L#{d}" }

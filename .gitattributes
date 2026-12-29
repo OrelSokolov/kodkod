@@ -1,0 +1,4 @@
+# Batch files check out with CRLF on every host: cmd.exe's label
+# search (goto/call :label in scripts/fetch_sqlite3.bat) can skip a
+# label that straddles a read buffer boundary in an LF-only file.
+*.bat text eol=crlf

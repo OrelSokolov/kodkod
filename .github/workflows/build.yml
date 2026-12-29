@@ -71,7 +71,11 @@ jobs:
 
           crosspack deps ubuntu-24.04
           shards install
-          crystal spec
+          # rake (not bare crystal spec): rake spec applies the vendored
+          # lib/ patches first (egui-page-header-claim & co) — `shards
+          # install` checks out pristine forks that lack them, and the
+          # review page layout spec fails on the unpatched egui-cr.
+          rake spec
 
           # --all (not `build ubuntu-24.04`): the entry distributes to
           # several targets and `crosspack build <target>` stamps ONLY
@@ -161,7 +165,10 @@ jobs:
 
       - name: Package zip
         shell: pwsh
-        run: Compress-Archive -Path build/bin/kodkod.exe -DestinationPath "kodkod-$env:APP_VERSION-windows-amd64.zip"
+        # Everything in build/bin, not just the exe: the load-time DLLs
+        # (freetype, sqlite3) + the mic-capture shim sit next to it —
+        # see the Rakefile's copy_windows_runtime_dlls.
+        run: Compress-Archive -Path build/bin/* -DestinationPath "kodkod-$env:APP_VERSION-windows-amd64.zip"
         env:
           APP_VERSION: ${{ needs.version.outputs.app_version }}
 
