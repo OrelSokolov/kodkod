@@ -1,0 +1,51 @@
+From: Oleg <oleg@localhost>
+Subject: [PATCH] fair_busy: Sleep(1) on Windows — MSVCRT has no usleep
+
+The fair SQLite busy handler napped through LibSQLite3Busy.usleep(500),
+a POSIX symbol, so the Windows (MSVC) link of every app that opens the
+review DB through active_record_cr died with
+  error LNK2019: unresolved external symbol usleep referenced in ...DB::Connection#release
+(kodkod CI 52629462485). The lib declaration and the nap now branch on
+flag?(:windows): Sleep(1) there — the scheduler's granularity is ~1ms
+anyway, so the 500µs nap was never real on that host; 40 000 retries
+then cap at 40s instead of 20s. POSIX hosts keep usleep(500).
+
+Applied by `rake deps:patch` (git apply --directory=lib/active_record_cr).
+Applies to active_record.cr 0.1.30; drop this file once upstream ships it.
+---
+diff --git a/src/fair_busy.cr b/src/fair_busy.cr
+--- a/src/fair_busy.cr
++++ b/src/fair_busy.cr
+@@ -16,17 +16,29 @@
+ # никто не конкурирует, заморозка цикла не лайвлокит держателя.
+ #
+ # 40 000 повторов × 500µs = 20 секунд потолка, как у типичного
+-# busy_timeout, затем SQLITE_BUSY уходит в retry вызывающего.
++# busy_timeout, затем SQLITE_BUSY уходит в retry вызывающего (на
++# Windows пауза — Sleep(1): потолок 40s, см. ниже).
+ 
+ lib LibSQLite3Busy
+   fun handler = sqlite3_busy_handler(db : Void*,
+     cb : (Void*, Int32 -> Int32), arg : Void*) : Int32
+ 
+-  fun usleep(useconds : UInt32) : Int32
++  {% if flag?(:windows) %}
++    # POSIX usleep отсутствует в MSVCRT — пауза в миллисекундах.
++    fun ms = Sleep(milliseconds : UInt32)
++  {% else %}
++    fun usleep(useconds : UInt32) : Int32
++  {% end %}
+ end
+ 
+ fun crails_sqlite_fair_busy(arg : Void*, count : Int32) : Int32
+-  LibSQLite3Busy.usleep(500_u32)
++  {% if flag?(:windows) %}
++    # Sleep(1): гранулярность планировщика Windows ~1ms, суб-мс пауза
++    # там невозможна в принципе.
++    LibSQLite3Busy.ms(1_u32)
++  {% else %}
++    LibSQLite3Busy.usleep(500_u32)
++  {% end %}
+   count < 40_000 ? 1 : 0
+ end
+ 

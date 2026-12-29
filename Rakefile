@@ -98,8 +98,9 @@ end
 # ABSOLUTE --directory is rejected as an invalid path — the value has
 # to be repo-root-relative.
 PATCHES = {
-  "egui-page-header-claim.patch" => "lib/egui-cr",
-  "highlight-cr-perf.patch"      => "lib/highlight_cr",
+  "egui-page-header-claim.patch"     => "lib/egui-cr",
+  "highlight-cr-perf.patch"          => "lib/highlight_cr",
+  "active-record-windows-usleep.patch" => "lib/active_record_cr",
 }
 
 desc "Apply the vendored lib/ patches (skips already-applied ones)"
