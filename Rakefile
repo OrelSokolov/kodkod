@@ -318,8 +318,17 @@ def build_app(opt_flags, label)
   # each_dll_path in the compiler's codegen/link.cr) against
   # CRYSTAL_LIBRARY_PATH, the compiler dir and PATH; ext/ is none of
   # them by default. Exporting it keeps the compiler from warning and
-  # drops sqlite3.dll next to bin/kodkod.exe for dev runs.
-  ENV["CRYSTAL_LIBRARY_PATH"] = EXT_DIR if WINDOWS
+  # drops sqlite3.dll next to bin/kodkod.exe for dev runs. But the
+  # variable REPLACES the compiler's own lib dir (CrystalLibraryPath:
+  # `ENV["CRYSTAL_LIBRARY_PATH"] || Config.library_path` — gc.lib,
+  # pcre2-8.lib, yaml.lib and iconv.lib live there, and the link dies
+  # with "Cannot locate the .lib files" without them) while being a
+  # ;-separated list: ext/ goes in front of whatever `crystal env`
+  # resolves as the default.
+  if WINDOWS
+    base = %x{crystal env CRYSTAL_LIBRARY_PATH}.strip.split(File::PATH_SEPARATOR)
+    ENV["CRYSTAL_LIBRARY_PATH"] = ([EXT_DIR] + base).reject(&:empty?).uniq.join(File::PATH_SEPARATOR)
+  end
   puts "▶ crystal build kodkod (#{label})"
   cmd = "crystal build src/kodkod.cr -o bin/kodkod #{opt_flags}--link-flags \"#{link_flags}\""
   system(cmd) or abort("build failed")
